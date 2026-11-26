@@ -561,20 +561,15 @@ def run_sample_llm_evaluation(
         elapsed = time.perf_counter() - t0
 
         answer = rag_res.get("answer", "")
-        context = rag_res.get("context", "")
         docs = rag_res.get("retrieved_documents", [])
         status = rag_res.get("llm_status", "unavailable")
 
-        sources = extract_matching_sources(docs, q)
-        source_url = sources[0] if sources else (docs[0].get("source_url") if docs else "")
-
-        # Kiem tra cac tieu chi chat luong
-        # 1. Groundedness: cau tra loi dua tren ngu canh
-        grounded = bool(context and (status == "success") and len(answer) > 20)
-        # 2. Khong hallucinate ma loi: neu co ma loi trong answer, no phai xuat hien trong context
-        no_fake_code = True
-        if item.get("error_code"):
-            no_fake_code = item["error_code"].lower() in answer.lower()
+        validation = rag_res.get("validation") or {}
+        verified = status == "success" and validation.get("status") == "pass"
+        sources = extract_matching_sources(docs, q) if verified else []
+        source_url = sources[0] if sources else ""
+        grounded = verified and validation.get("grounded") is True
+        no_fake_code = verified and validation.get("error_code_consistent") is True
 
         results.append({
             "question_id": qid,
@@ -587,6 +582,7 @@ def run_sample_llm_evaluation(
             "top_doc_question": docs[0].get("question") if docs else "",
             "source_url": source_url,
             "latency_seconds": round(elapsed, 2),
+            "validation_status": validation.get("status"),
             "groundedness": grounded,
             "no_fake_code": no_fake_code,
         })

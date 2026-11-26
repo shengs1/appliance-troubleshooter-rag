@@ -19,7 +19,7 @@
   - **86.97% (948 bản ghi)** được trích xuất trực tiếp từ các cổng hỗ trợ kỹ thuật chính hãng của 3 nhà sản xuất: Samsung (`samsung.com`), LG (`lg.com`) và Panasonic (`panasonic.com`).
   - **13.03% (142 bản ghi)** từ các đơn vị bán lẻ và sửa chữa điện máy uy tín (Điện máy XANH, FPT Shop, Kanto, App Ong Thợ).
 - **Kiểm định và làm sạch dữ liệu**:
-  - Toàn bộ 1.090 bản ghi đã được đối soát kỹ lưỡng, khắc phục triệt để lỗi gán nhầm câu trả lời máy giặt vào câu hỏi mùi hôi máy lạnh và tủ lạnh (các mã Q0548, Q0554 và biến thể).
+  - Đã sửa 10 bản ghi gán nhầm câu trả lời máy giặt vào câu hỏi mùi hôi máy lạnh và tủ lạnh (các mã Q0548, Q0554 và biến thể).
 - **Vai trò trong hệ thống RAG**:
   - Dữ liệu cung cấp tri thức cơ sở (ground truth knowledge).
   - Không tự sinh dữ liệu giả lập (no hallucination).
@@ -96,6 +96,8 @@ Sheet `DATA_CLEAN_TECH` gồm 24 cột, được phân chia thành 4 nhóm nghi�
 ## 4. Ánh xạ sang ChromaDB (ChromaDB Mapping)
 
 ChromaDB là cơ sở dữ liệu vector dùng cho **Semantic Similarity Search** (tìm kiếm tương đồng ngữ nghĩa). Dữ liệu từ `DATA_CLEAN_TECH` được chia thành `Document Content` (nội dung để tính embedding) và `Metadata` (thông tin để lọc và định danh).
+
+Collection mới khai báo khoảng cách cosine khi tạo. Kho lưu sẵn giữ metric đã thiết lập trước đó, nên cần kiểm tra cấu hình trước khi so sánh khoảng cách hoặc điều chỉnh ngưỡng lọc.
 
 ### Bảng chi tiết ánh xạ ChromaDB:
 
@@ -207,8 +209,8 @@ Chọn bản ghi thực tế **`Q0358`** từ `dataset.xlsx`:
 - **`Issue_ID`**: `I0249`
 - **`Loại_câu_trả_lời`**: `CAUSE_SOLUTION`
 - **`Nguyên_nhân`**: `Mã CF là nhắc vệ sinh bộ lọc.`
-- **`Cách_khắc_phục`**: `Hãy vệ sinh hoặc thay bộ lọc rồi đặt lại nhắc lọc.`
-- **`Trả_lời`**: `Nguyên nhân sự cố: Mã CF là nhắc vệ sinh bộ lọc. Cách khắc phục: Hãy vệ sinh hoặc thay bộ lọc rồi đặt lại nhắc lọc.`
+- **`Cách_khắc_phục`**: `Hãy vệ sinh hoặc thay bộ lọc.`
+- **`Trả_lời`**: `Nguyên nhân sự cố: Mã CF là nhắc vệ sinh bộ lọc. Cách khắc phục: Hãy vệ sinh hoặc thay bộ lọc.`
 - **`Source_ID`**: `S008`
 - **`Nguồn_URL`**: `https://www.samsung.com/vn/support/home-appliances/check-out-the-displayed-error-codes-on-the-indoor-unit-air-conditioner/`
 - **`Domain`**: `www.samsung.com`
@@ -226,7 +228,7 @@ Chọn bản ghi thực tế **`Q0358`** từ `dataset.xlsx`:
     "page_content": (
         "Câu hỏi: Máy điều hòa Samsung lỗi CF\n"
         "Nguyên nhân: Mã CF là nhắc vệ sinh bộ lọc.\n"
-        "Cách khắc phục: Hãy vệ sinh hoặc thay bộ lọc rồi đặt lại nhắc lọc."
+        "Cách khắc phục: Hãy vệ sinh hoặc thay bộ lọc."
     ),
     "metadata": {
         "question_id": "Q0358",
@@ -289,9 +291,9 @@ Chọn bản ghi thực tế **`Q0358`** từ `dataset.xlsx`:
    (:Answer {
      answer_id: 'A0358',
      cause: 'Mã CF là nhắc vệ sinh bộ lọc.',
-     solution: 'Hãy vệ sinh hoặc thay bộ lọc rồi đặt lại nhắc lọc.',
+     solution: 'Hãy vệ sinh hoặc thay bộ lọc.',
      answer_type: 'CAUSE_SOLUTION',
-     answer: 'Nguyên nhân sự cố: Mã CF là nhắc vệ sinh bộ lọc. Cách khắc phục: Hãy vệ sinh hoặc thay bộ lọc rồi đặt lại nhắc lọc.'
+     answer: 'Nguyên nhân sự cố: Mã CF là nhắc vệ sinh bộ lọc. Cách khắc phục: Hãy vệ sinh hoặc thay bộ lọc.'
    })
    ```
 7. **`(:Source)`**:

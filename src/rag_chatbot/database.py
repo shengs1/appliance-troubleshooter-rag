@@ -63,6 +63,7 @@ def init_db(db_path: str | None = None) -> None:
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'user',
                 status TEXT NOT NULL DEFAULT 'active',
+                auth_version INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 last_login_at TEXT
             );
@@ -80,6 +81,9 @@ def init_db(db_path: str | None = None) -> None:
             cursor.execute("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active';")
         if "last_login_at" not in user_cols:
             cursor.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT;")
+
+        if "auth_version" not in user_cols:
+            cursor.execute("ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 0;")
 
         # 2. Bang sessions
         cursor.execute(
@@ -364,7 +368,7 @@ def get_user_by_email(email: str, db_path: str | None = None) -> dict[str, Any] 
     with get_db_connection(db_path) as conn:
         row = conn.execute(
             """
-            SELECT id, username, email, password_hash, created_at
+            SELECT id, username, email, password_hash, status, created_at
             FROM users
             WHERE LOWER(email) = LOWER(?);
             """,
@@ -518,37 +522,34 @@ def update_user_password(
     new_password_hash: str,
     reset_token_id: str | None = None,
     db_path: str | None = None,
-) -> None:
-    """Cap nhat mat khau moi cho nguoi dung trong transaction nguyen tu.
-    
-    Dong thoi:
-    1. Danh dau token khoi phuc da duoc su dung (used_at).
-    2. Thu hoi (xoa) toan bo session dang hoat dong cua nguoi dung de ngan chan ke xam nhap.
-    """
-    now_str = datetime.now(timezone.utc).isoformat()
+) -> bool:
+    """Doi mat khau va thu hoi phien trong cung giao dich SQLite."""
+    now = datetime.now(timezone.utc).isoformat()
     with get_db_connection(db_path) as conn:
-        cursor = conn.cursor()
+        if reset_token_id:
+            consumed = conn.execute(
+                """
+                UPDATE password_reset_tokens SET used_at = ?
+                WHERE id = ? AND user_id = ? AND used_at IS NULL AND expires_at >= ?;
+                """,
+                (now, reset_token_id, user_id, now),
+            )
+            if consumed.rowcount != 1:
+                return False
 
-        # 1. Cap nhat mat khau moi
-        cursor.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?;",
+        updated = conn.execute(
+            "UPDATE users SET password_hash = ?, auth_version = auth_version + 1 WHERE id = ?;",
             (new_password_hash, user_id),
         )
-
-        # 2. Danh dau token khoi phuc da su dung
-        if reset_token_id:
-            cursor.execute(
-                "UPDATE password_reset_tokens SET used_at = ? WHERE id = ?;",
-                (now_str, reset_token_id),
-            )
-
-        # 3. Thu hoi toan bo phien dang nhap hien co cua user de bao ve tai khoan
-        cursor.execute(
-            "DELETE FROM sessions WHERE user_id = ?;",
-            (user_id,),
+        if updated.rowcount != 1:
+            conn.rollback()
+            return False
+        conn.execute(
+            "UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL;",
+            (now, user_id),
         )
-
-        conn.commit()
+        conn.execute("DELETE FROM sessions WHERE user_id = ?;", (user_id,))
+        return True
 
 
 def revoke_all_user_sessions(user_id: str, db_path: str | None = None) -> None:
@@ -611,7 +612,7 @@ def get_user_by_id(user_id: str, db_path: str | None = None) -> dict[str, Any] |
     with get_db_connection(db_path) as conn:
         row = conn.execute(
             """
-            SELECT id, username, email, role, status, created_at, last_login_at
+            SELECT id, username, email, role, status, auth_version, created_at, last_login_at
             FROM users
             WHERE id = ?;
             """,
@@ -628,7 +629,7 @@ def get_user_by_username(username: str, db_path: str | None = None) -> dict[str,
     with get_db_connection(db_path) as conn:
         row = conn.execute(
             """
-            SELECT id, username, email, password_hash, role, status, created_at, last_login_at
+            SELECT id, username, email, password_hash, role, status, auth_version, created_at, last_login_at
             FROM users
             WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?);
             """,
@@ -714,29 +715,37 @@ def update_user_status(
     if new_status not in ("active", "locked"):
         raise ValueError("Trạng thái không hợp lệ. Chỉ chấp nhận 'active' hoặc 'locked'.")
 
-    target_user = get_user_by_id(target_user_id, db_path=db_path)
-    if not target_user:
-        raise ValueError("Không tìm thấy người dùng.")
-
-    # 1. Khong cho Admin tu khoa chinh minh
-    if target_user_id == admin_id and new_status == "locked":
-        raise ValueError("Không thể tự khóa tài khoản của chính mình.")
-
-    # 2. Khong cho khoa Admin cuoi cung con active
-    if new_status == "locked" and target_user.get("role") == "admin":
-        if count_active_admins(db_path=db_path) <= 1:
-            raise ValueError("Không thể khóa Quản trị viên (Admin) duy nhất còn hoạt động.")
-
     with get_db_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE;")
+        actor = conn.execute(
+            "SELECT role, status, password_hash FROM users WHERE id = ?;", (admin_id,),
+        ).fetchone()
+        if not actor or actor["role"] != "admin" or actor["status"] != "active":
+            raise ValueError("Quyền quản trị không còn hiệu lực.")
+        target_row = conn.execute("SELECT id, username, email, role, status FROM users WHERE id = ?;", (target_user_id,)).fetchone()
+        target_user = dict(target_row) if target_row else None
+        if not target_user:
+            raise ValueError("Không tìm thấy người dùng.")
+
+        # 1. Khong cho Admin tu khoa chinh minh
+        if target_user_id == admin_id and new_status == "locked":
+            raise ValueError("Không thể tự khóa tài khoản của chính mình.")
+
+        # 2. Khong cho khoa Admin cuoi cung con active
+        if new_status == "locked" and target_user.get("role") == "admin":
+            if conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active';").fetchone()[0] <= 1:
+                raise ValueError("Không thể khóa Quản trị viên (Admin) duy nhất còn hoạt động.")
+
         cursor = conn.cursor()
         cursor.execute(
-            "UPDATE users SET status = ? WHERE id = ?;",
-            (new_status, target_user_id),
+            "UPDATE users SET status = ?, auth_version = auth_version + ? WHERE id = ?;",
+            (new_status, int(new_status == "locked"), target_user_id),
         )
 
         # 3. Neu khoa tai khoan, lap tuc huy toan bo phien cua user nay
         if new_status == "locked":
             cursor.execute("DELETE FROM sessions WHERE user_id = ?;", (target_user_id,))
+            cursor.execute("DELETE FROM password_reset_tokens WHERE user_id = ?;", (target_user_id,))
 
         conn.commit()
 
@@ -766,20 +775,27 @@ def update_user_role(
     if new_role not in ("user", "admin"):
         raise ValueError("Vai trò không hợp lệ. Chỉ chấp nhận 'user' hoặc 'admin'.")
 
-    target_user = get_user_by_id(target_user_id, db_path=db_path)
-    if not target_user:
-        raise ValueError("Không tìm thấy người dùng.")
-
-    # 1. Khong cho Admin tu ha quyen chinh minh
-    if target_user_id == admin_id and new_role != "admin":
-        raise ValueError("Không thể tự hạ quyền của chính mình.")
-
-    # 2. Khong cho ha quyen Admin cuoi cung con active
-    if target_user.get("role") == "admin" and new_role != "admin":
-        if count_active_admins(db_path=db_path) <= 1:
-            raise ValueError("Không thể hạ quyền Quản trị viên (Admin) duy nhất còn hoạt động.")
-
     with get_db_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE;")
+        actor = conn.execute(
+            "SELECT role, status, password_hash FROM users WHERE id = ?;", (admin_id,),
+        ).fetchone()
+        if not actor or actor["role"] != "admin" or actor["status"] != "active":
+            raise ValueError("Quyền quản trị không còn hiệu lực.")
+        target_row = conn.execute("SELECT id, username, email, role, status FROM users WHERE id = ?;", (target_user_id,)).fetchone()
+        target_user = dict(target_row) if target_row else None
+        if not target_user:
+            raise ValueError("Không tìm thấy người dùng.")
+
+        # 1. Khong cho Admin tu ha quyen chinh minh
+        if target_user_id == admin_id and new_role != "admin":
+            raise ValueError("Không thể tự hạ quyền của chính mình.")
+
+        # 2. Khong cho ha quyen Admin cuoi cung con active
+        if target_user.get("role") == "admin" and new_role != "admin":
+            if conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active';").fetchone()[0] <= 1:
+                raise ValueError("Không thể hạ quyền Quản trị viên (Admin) duy nhất còn hoạt động.")
+
         cursor = conn.cursor()
         cursor.execute(
             "UPDATE users SET role = ? WHERE id = ?;",
@@ -809,29 +825,37 @@ def delete_user_permanently(
     Quy tắc an toàn:
     - Không cho phép Admin tự xóa tài khoản của chính mình.
     - Không cho phép xóa Admin cuối cùng còn hoạt động trong hệ thống.
-    - Khi xóa tài khoản Quản trị viên (Admin), bắt buộc phải có mật khẩu xác thực an toàn (123456789).
+    - Khi xóa tài khoản Quản trị viên (Admin), bắt buộc phải có mật khẩu xác thực an toàn.
     - Thực hiện trong một SQLite transaction: xóa sessions, tokens, messages, conversations, và user.
     - Ghi nhận audit log sau khi xóa.
     """
-    target_user = get_user_by_id(target_user_id, db_path=db_path)
-    if not target_user:
-        raise ValueError("Không tìm thấy người dùng.")
-
-    if target_user_id == admin_id:
-        raise ValueError("Không thể tự xóa tài khoản của chính mình.")
-
-    if target_user.get("role") == "admin":
-        if target_user.get("status") == "active" and count_active_admins(db_path=db_path) <= 1:
-            raise ValueError("Không thể xóa Quản trị viên (Admin) duy nhất còn hoạt động.")
-
-        # Yeu cau xac thuc mat khau an toan khi xoa tai khoan Admin
-        if admin_password != "123456789":
-            raise ValueError("Để xóa tài khoản Quản trị viên (Admin), bạn phải nhập chính xác mật khẩu xác thực bảo mật (123456789).")
-
-    target_username = target_user.get("username", "unknown")
-    target_email = target_user.get("email", "")
-
     with get_db_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE;")
+        actor = conn.execute(
+            "SELECT role, status, password_hash FROM users WHERE id = ?;", (admin_id,),
+        ).fetchone()
+        if not actor or actor["role"] != "admin" or actor["status"] != "active":
+            raise ValueError("Quyền quản trị không còn hiệu lực.")
+        target_row = conn.execute("SELECT id, username, email, role, status FROM users WHERE id = ?;", (target_user_id,)).fetchone()
+        target_user = dict(target_row) if target_row else None
+        if not target_user:
+            raise ValueError("Không tìm thấy người dùng.")
+
+        if target_user_id == admin_id:
+            raise ValueError("Không thể tự xóa tài khoản của chính mình.")
+
+        if target_user.get("role") == "admin":
+            if target_user.get("status") == "active" and conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active';").fetchone()[0] <= 1:
+                raise ValueError("Không thể xóa Quản trị viên (Admin) duy nhất còn hoạt động.")
+
+            from rag_chatbot.auth import verify_password
+
+            if not admin_password or not verify_password(admin_password, actor["password_hash"]):
+                raise ValueError("Cần xác nhận bằng mật khẩu hiện tại của quản trị viên đang thao tác.")
+
+        target_username = target_user.get("username", "unknown")
+        target_email = target_user.get("email", "")
+
         cursor = conn.cursor()
         cursor.execute("DELETE FROM sessions WHERE user_id = ?;", (target_user_id,))
         cursor.execute("DELETE FROM password_reset_tokens WHERE user_id = ?;", (target_user_id,))
@@ -888,36 +912,23 @@ def get_admin_audit_logs(limit: int = 20, db_path: str | None = None) -> list[di
 # ==============================================================================
 
 def _get_encryption_fernet() -> MultiFernet:
-    """Khoi tao doi tuong ma hoa doi xung Fernet (AES-128-CBC voi HMAC-SHA256).
-    
-    Nang cap bao mat theo tieu chuan NIST:
-    1. Khoa chinh (Primary Key): Su dung PBKDF2-HMAC-SHA256 voi 100.000 vong lap
-       ket hop salt co dinh de sinh khoa 256-bit Fernet tu db_encryption_key.
-    2. Khoa phu (Legacy Key): Sinh tu session_secret_key de tuong thich nguoc 100%
-       giup giai ma thanh cong moi du lieu cu ma khong gay loi.
-    3. Su dung MultiFernet: luon ma hoa moi bang Khoa chinh, nhung giai ma duoc ca 2 khoa.
-    """
+    """Dung khoa SMTP rieng, kem khoa cu neu nguoi van hanh cung cap."""
     settings = get_settings()
+    if len(settings.db_encryption_key) < 32:
+        raise ValueError("Đặt DB_ENCRYPTION_KEY riêng, ít nhất 32 ký tự, trước khi lưu cấu hình SMTP.")
 
-    # 1. Khoa chinh manh me (PBKDF2 100.000 iterations)
-    db_secret = getattr(settings, "db_encryption_key", "rag-chatbot-production-grade-encryption-key-256bit")
-    pbkdf2_kdf = PBKDF2HMAC(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=b"rag_chatbot_pbkdf2_salt_v2_hardened",
-        iterations=100000,
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(), length=32,
+        salt=b"rag_chatbot_pbkdf2_salt_v2_hardened", iterations=100000,
     )
-    strong_key = base64.urlsafe_b64encode(pbkdf2_kdf.derive(db_secret.encode("utf-8")))
-    strong_fernet = Fernet(strong_key)
-
-    # 2. Khoa phu tuong thich nguoc (Legacy Key)
-    legacy_secret = getattr(settings, "session_secret_key", "dev-secret-key-change-in-production")
-    legacy_key = base64.urlsafe_b64encode(
-        hashlib.sha256(legacy_secret.encode("utf-8") + b"rag_chatbot_smtp_encrypted_v1").digest()
-    )
-    legacy_fernet = Fernet(legacy_key)
-
-    return MultiFernet([strong_fernet, legacy_fernet])
+    primary_key = base64.urlsafe_b64encode(kdf.derive(settings.db_encryption_key.encode("utf-8")))
+    keys = [Fernet(primary_key)]
+    if settings.session_secret_key:
+        legacy_digest = hashlib.sha256(
+            settings.session_secret_key.encode("utf-8") + b"rag_chatbot_smtp_encrypted_v1"
+        ).digest()
+        keys.append(Fernet(base64.urlsafe_b64encode(legacy_digest)))
+    return MultiFernet(keys)
 
 
 def encrypt_setting_value(plain_text: str) -> str:
@@ -966,8 +977,7 @@ def verify_smtp_admin_pin(pin: str, db_path: str | None = None) -> bool:
     with get_db_connection(db_path) as conn:
         row = conn.execute("SELECT value FROM system_settings WHERE key = 'smtp_admin_pin';").fetchone()
         if not row:
-            # Ma PIN mac dinh 88889999 de quan tri he thong
-            return pin.strip() == "88889999"
+            return False
         return row["value"] == _hash_smtp_pin(pin)
 
 
@@ -1041,13 +1051,12 @@ def purge_smtp_config_from_db(db_path: str | None = None) -> None:
 
 
 def verify_smtp_wipe_code(code: str, db_path: str | None = None) -> bool:
-    """Kiem tra ma so xoa khan cap (Master Wipe Code). Mac dinh la 123456789."""
+    """Kiem tra ma so xoa khan cap (Master Wipe Code)."""
     init_db(db_path)
     with get_db_connection(db_path) as conn:
         row = conn.execute("SELECT value FROM system_settings WHERE key = 'smtp_wipe_code';").fetchone()
         if not row:
-            # Ma so xoa khan cap mac dinh
-            return code.strip() == "123456789"
+            return False
         return row["value"] == _hash_smtp_pin(code.strip())
 
 

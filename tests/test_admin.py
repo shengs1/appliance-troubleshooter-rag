@@ -382,10 +382,10 @@ def test_12_admin_chainlit_integration_and_history_preservation(admin_client, us
     a_client, admin_info = admin_client
     _, user_info = user_client
 
-    admin_cl_user = User(identifier=admin_info["username"], metadata={"id": admin_info["id"], "role": "admin"})
+    admin_cl_user = User(identifier=admin_info["username"], metadata={"id": admin_info["id"], "role": "admin", "auth_version": 0})
     assert check_admin_privilege(admin_cl_user) is not None
 
-    normal_cl_user = User(identifier=user_info["username"], metadata={"id": user_info["id"], "role": "user"})
+    normal_cl_user = User(identifier=user_info["username"], metadata={"id": user_info["id"], "role": "user", "auth_version": 0})
     assert check_admin_privilege(normal_cl_user) is None
 
     # Kiem tra bao toan lich su tro chuyen khi tai khoan bi khoa/mo khoa (soft-lock)
@@ -508,7 +508,7 @@ def test_15_admin_delete_user_permissions(admin_client, user_client):
 
 
 def test_16_admin_delete_admin_requires_security_password(admin_client):
-    """Kiem tra khi xoa tai khoan Admin, bat buoc phai nhap dung mat khau bao mat 123456789."""
+    """Kiem tra khi xoa tai khoan Admin, bat buoc phai nhap dung mat khau bao mat của người đang thao tác."""
     a_client, admin_info = admin_client
 
     # Tao tai khoan admin thu 2
@@ -523,15 +523,15 @@ def test_16_admin_delete_admin_requires_security_password(admin_client):
     # 1. Xoa admin ma khong truyen mat khau bao mat -> 400 Bad Request
     no_pass_res = a_client.delete(f"/admin/users/{admin2_id}")
     assert no_pass_res.status_code == 400
-    assert "123456789" in no_pass_res.json()["detail"]
+    assert "mật khẩu hiện tại" in no_pass_res.json()["detail"]
 
     # 2. Xoa admin voi mat khau sai -> 400 Bad Request
-    wrong_pass_res = a_client.delete(f"/admin/users/{admin2_id}?admin_password=wrongpass")
+    wrong_pass_res = a_client.request("DELETE", f"/admin/users/{admin2_id}", json={"current_password": "wrong-test-password"})
     assert wrong_pass_res.status_code == 400
-    assert "123456789" in wrong_pass_res.json()["detail"]
+    assert "mật khẩu hiện tại" in wrong_pass_res.json()["detail"]
 
-    # 3. Xoa admin voi mat khau dung 123456789 -> 200 OK
-    ok_res = a_client.delete(f"/admin/users/{admin2_id}?admin_password=123456789")
+    # 3. Xoa admin voi mat khau dung của người đang thao tác -> 200 OK
+    ok_res = a_client.request("DELETE", f"/admin/users/{admin2_id}", json={"current_password": admin_info["password"]})
     assert ok_res.status_code == 200
     assert "thành công" in ok_res.json()["message"]
 

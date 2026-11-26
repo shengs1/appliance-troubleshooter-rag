@@ -41,6 +41,7 @@ def test_chat_fn_with_mocked_answer():
             }
         ],
         "llm_status": "success",
+        "validation": {"status": "pass"},
     }
 
     with patch("rag_chatbot.chat_service.generate_rag_answer", return_value=mock_rag_result):

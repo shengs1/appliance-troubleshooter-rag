@@ -14,6 +14,8 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import logging
 import smtplib
+import ssl
+from collections import deque
 from typing import Any
 
 from rag_chatbot.config import get_settings
@@ -23,7 +25,7 @@ from rag_chatbot.database import get_smtp_config_from_db
 logger = logging.getLogger(__name__)
 
 # Danh sach luu tam email trong moi truong phat trien / kiem thu cuc bo
-DEV_SENT_EMAILS: list[dict[str, Any]] = []
+DEV_SENT_EMAILS: deque[dict[str, Any]] = deque(maxlen=20)
 
 
 def build_reset_password_url(raw_token: str) -> str:
@@ -45,22 +47,19 @@ def get_latest_dev_email() -> dict[str, Any] | None:
     return DEV_SENT_EMAILS[-1]
 
 
-def send_password_reset_email(to_email: str, reset_url: str, raw_token: str) -> bool:
-    """Gui email chua lien ket dat lai mat khau qua SMTP hoac ghi nhan vao bo nho dev."""
+def send_password_reset_email(
+    to_email: str, reset_url: str, raw_token: str, db_path: str | None = None,
+) -> bool:
+    """Gui SMTP hoac ghi email gia lap khi bat che do dev/test ro rang."""
     settings = get_settings()
-    now_str = datetime.now(timezone.utc).isoformat()
+    if settings.dev_capture_reset_email and settings.app_env in {"development", "test"}:
+        DEV_SENT_EMAILS.append({
+            "to": to_email, "reset_url": reset_url, "token": raw_token,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        return True
 
-    # Luon luu vao dev emails de kiem thu va debug cuc bo
-    DEV_SENT_EMAILS.append({
-        "to": to_email,
-        "reset_url": reset_url,
-        "token": raw_token,
-        "created_at": now_str,
-    })
-
-    # Kiem tra cau hinh SMTP ma hoa tu Co so du lieu SQLite (Brevo) hoac .env
-    db_smtp = get_smtp_config_from_db()
-
+    db_smtp = get_smtp_config_from_db(db_path)
     if db_smtp and db_smtp.get("host") and db_smtp.get("username") and db_smtp.get("password"):
         smtp_host = db_smtp["host"]
         smtp_port = int(db_smtp.get("port", 587))
@@ -76,7 +75,10 @@ def send_password_reset_email(to_email: str, reset_url: str, raw_token: str) -> 
         smtp_from = getattr(settings, "smtp_from", "noreply@ragchatbot.local")
         smtp_use_tls = getattr(settings, "smtp_use_tls", True)
 
-    if smtp_host and smtp_host != "localhost" and smtp_username:
+    if smtp_host and (smtp_username or smtp_host != "localhost"):
+        if not smtp_use_tls and smtp_host not in {"localhost", "127.0.0.1", "::1"}:
+            logger.warning("SMTP yêu cầu TLS khi máy chủ không nằm trên loopback.")
+            return False
         try:
             msg = MIMEMultipart("alternative")
             msg["Subject"] = "Yêu cầu đặt lại mật khẩu - Trợ Lý Sự Cố Thiết Bị Điện Gia Dụng"
@@ -120,15 +122,16 @@ def send_password_reset_email(to_email: str, reset_url: str, raw_token: str) -> 
 
             with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
                 if smtp_use_tls:
-                    server.starttls()
+                    server.starttls(context=ssl.create_default_context())
                 if smtp_username and smtp_password:
                     server.login(smtp_username, smtp_password)
                 server.send_message(msg)
 
             logger.info("Đã gửi email khôi phục mật khẩu thành công tới người nhận.")
             return True
-        except Exception as exc:
-            logger.warning(f"Lỗi khi gửi email qua SMTP: {exc}. Tiếp tục sử dụng cơ chế dev.")
+        except (OSError, smtplib.SMTPException, ValueError):
+            logger.warning("Không gửi được email khôi phục qua SMTP.")
             return False
 
-    return True
+    logger.warning("Chưa cấu hình máy chủ SMTP.")
+    return False

@@ -8,9 +8,11 @@ Cac test case:
 from rag_chatbot.config import Settings, get_settings
 
 
-def test_default_settings():
+def test_default_settings(monkeypatch):
     """Kiem tra cac gia tri mac dinh cua Settings."""
-    settings = Settings()
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("NEO4J_URI", raising=False)
+    settings = Settings(_env_file=None)
 
     assert settings.app_name == "appliance-troubleshooter-rag"
     assert settings.app_env == "development"

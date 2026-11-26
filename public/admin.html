@@ -494,8 +494,8 @@
                 <label style="display: block; color: #fca5a5; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px;">
                     🛡️ <strong>Bảo vệ Quản trị viên:</strong> Nhập mật khẩu xác thực để xóa tài khoản Admin:
                 </label>
-                <input type="password" id="admin-verify-password" placeholder="Nhập mật khẩu (123456789)..." style="width: 100%; box-sizing: border-box; background: #1e293b; border: 1px solid #ef4444; color: #fff; padding: 8px 12px; border-radius: 6px; font-size: 0.9rem; outline: none;">
-                <div id="admin-verify-error" style="color: #f87171; font-size: 0.8rem; margin-top: 6px; display: none;">Mật khẩu xác thực không đúng. Vui lòng nhập đúng 123456789!</div>
+                <input type="password" id="admin-verify-password" placeholder="Nhập mật khẩu (mật khẩu hiện tại)..." style="width: 100%; box-sizing: border-box; background: #1e293b; border: 1px solid #ef4444; color: #fff; padding: 8px 12px; border-radius: 6px; font-size: 0.9rem; outline: none;">
+                <div id="admin-verify-error" style="color: #f87171; font-size: 0.8rem; margin-top: 6px; display: none;">Mật khẩu xác thực không đúng. Vui lòng nhập đúng mật khẩu hiện tại!</div>
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 10px;">
                 <button onclick="closeDeleteModal()" class="btn btn-sm" style="background: #334155; color: #fff;">Hủy</button>
@@ -809,29 +809,27 @@
         async function executeDeleteUser() {
             if (!pendingDeleteUserId) return;
 
-            let url = `/admin/users/${pendingDeleteUserId}`;
+            const url = '/admin/users/' + pendingDeleteUserId;
+            const request = { method: "DELETE" };
             if (pendingDeleteUserRole === "admin") {
                 const passInput = document.getElementById("admin-verify-password");
                 const errBox = document.getElementById("admin-verify-error");
-                const pass = passInput ? passInput.value.trim() : "";
-                if (pass !== "123456789") {
+                if (!passInput?.value) {
                     if (errBox) {
-                        errBox.innerText = "Mật khẩu xác thực không đúng. Vui lòng nhập đúng: 123456789";
+                        errBox.innerText = "Nhập mật khẩu tài khoản quản trị đang sử dụng.";
                         errBox.style.display = "block";
                     }
-                    showToast("Mật khẩu xác thực không đúng (yêu cầu: 123456789).", "error");
                     return;
                 }
-                url += `?admin_password=${encodeURIComponent(pass)}`;
+                request.body = JSON.stringify({ current_password: passInput.value });
+                passInput.value = "";
             }
 
             const btn = document.getElementById("confirm-delete-btn");
             btn.disabled = true;
             btn.innerText = "Đang xóa...";
             try {
-                const res = await apiFetch(url, {
-                    method: "DELETE"
-                });
+                const res = await apiFetch(url, request);
                 if (res && res.ok) {
                     const data = await res.json();
                     showToast(data.message || "Đã xóa tài khoản vĩnh viễn thành công!", "success");

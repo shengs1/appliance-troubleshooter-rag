@@ -9,6 +9,7 @@ Chức năng chính:
 from __future__ import annotations
 import logging
 import re
+from urllib.parse import urlsplit
 from typing import Any
 import unicodedata
 
@@ -611,7 +612,7 @@ def extract_matching_sources(
 
     for doc in retrieved_docs:
         url = (doc.get("source_url") or "").strip()
-        if not url or url in seen_urls:
+        if not get_source_hostname(url) or url in seen_urls:
             continue
 
         doc_brand = (doc.get("brand") or "").strip()
@@ -633,74 +634,34 @@ def extract_matching_sources(
     return valid_sources
 
 
-def analyze_source_authority(url: str) -> dict[str, Any]:
-    """Phan tich tinh chinh hang va tham quyen cua nguon tai lieu tham khao.
-    
-    Quy tac:
-    - Nguon chinh hang (Official Support): Thuoc domain ho tro ky thuat chinh hang cua 3 nha san xuat:
-      + Samsung: samsung.com
-      + LG: lg.com
-      + Panasonic: panasonic.com
-    - Nguon tong hop uy tin (Authorized/Community): Cac don vi dien may/ban le uy tin:
-      + dienmayxanh.com, fptshop.com.vn, appongtho.vn, kanto.vn...
-      
-    Returns:
-        dict: {
-            "is_official": bool,
-            "brand_owner": str,
-            "label": str,
-            "badge": str,
-            "domain": str
-        }
-    """
-    if not url:
-        return {
-            "is_official": False,
-            "brand_owner": "",
-            "label": "Tài liệu kỹ thuật nội bộ",
-            "badge": "ℹ️ Nguồn kỹ thuật nội bộ",
-            "domain": "",
-        }
+def get_source_hostname(url: str) -> str:
+    """Chi chap nhan URL HTTP(S) co the hien thi an toan bang Markdown."""
+    if not url or any(char.isspace() or char in '()[]<>\\\\' for char in url):
+        return ""
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"https", "http"} or parsed.username or parsed.password:
+            return ""
+        return (parsed.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return ""
 
-    lower = url.lower()
-    if "samsung.com" in lower:
-        return {
-            "is_official": True,
-            "brand_owner": "Samsung",
-            "label": "Nguồn chính hãng Samsung",
-            "badge": "✅ Nguồn chính hãng Samsung (Official Support)",
-            "domain": "samsung.com",
-        }
-    elif "lg.com" in lower:
-        return {
-            "is_official": True,
-            "brand_owner": "LG",
-            "label": "Nguồn chính hãng LG",
-            "badge": "✅ Nguồn chính hãng LG (Official Support)",
-            "domain": "lg.com",
-        }
-    elif "panasonic.com" in lower:
-        return {
-            "is_official": True,
-            "brand_owner": "Panasonic",
-            "label": "Nguồn chính hãng Panasonic",
-            "badge": "✅ Nguồn chính hãng Panasonic (Official Support)",
-            "domain": "panasonic.com",
-        }
-    else:
-        domain_name = ""
-        for known in ["dienmayxanh.com", "fptshop.com.vn", "appongtho.vn", "kanto.vn"]:
-            if known in lower:
-                domain_name = known
-                break
-        display_name = domain_name or "Đơn vị kỹ thuật uy tín"
-        return {
-            "is_official": False,
-            "brand_owner": "",
-            "label": f"Nguồn kỹ thuật tổng hợp ({display_name})",
-            "badge": f"ℹ️ Nguồn kỹ thuật tổng hợp ({display_name})",
-            "domain": domain_name,
-        }
+
+def analyze_source_authority(url: str) -> dict[str, Any]:
+    """Gan nhan nguon dua vao hostname, khong dua vao duong dan URL."""
+    hostname = get_source_hostname(url)
+    for domain, brand in {"samsung.com": "Samsung", "lg.com": "LG", "panasonic.com": "Panasonic"}.items():
+        if hostname == domain or hostname.endswith("." + domain):
+            label = f"Nguồn chính hãng {brand}"
+            return {
+                "is_official": True, "brand_owner": brand, "label": label,
+                "badge": f"✅ {label} (Official Support)", "domain": hostname,
+            }
+    label = f"Nguồn kỹ thuật tổng hợp ({hostname})" if hostname else "Nguồn chưa xác minh"
+    return {
+        "is_official": False, "brand_owner": "", "label": label,
+        "badge": f"ℹ️ {label}", "domain": hostname,
+    }
 
 
 def retrieve_hybrid_context(query: str, k: int = 5) -> list[dict]:

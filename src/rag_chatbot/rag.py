@@ -236,33 +236,20 @@ def generate_rag_answer(
                 rewrite_prompt = create_cjk_rewrite_prompt(question, context, answer)
                 retry_raw = call_local_llm(rewrite_prompt, model=model, base_url=base_url)
                 retry_answer = strip_sources_from_answer(retry_raw)
-                if not contains_unexpected_cjk(retry_answer):
+                if retry_answer and not contains_unexpected_cjk(retry_answer):
                     answer = retry_answer
                 else:
-                    answer = "Hệ thống đã nhận diện câu trả lời chứa ký tự không phù hợp và đã chuẩn hóa. Vui lòng tham khảo tài liệu kỹ thuật được cung cấp bên dưới hoặc thử đặt câu hỏi cụ thể hơn."
+                    answer = ""
             except Exception:
-                pass
+                answer = ""
     except Exception as err:
         llm_status = "unavailable"
-        # 1. Neu trong tai lieu tim duoc tu Chroma / Neo4j da co huong dan xu ly cu the:
-        # Cung cap truc tiep huong dan da duoc xac thuc tu CSDL thay vi bao loi vo ich cho nguoi dung
-        top_answer = ""
-        for d in retrieved_docs:
-            if d.get("answer") and d.get("answer").strip():
-                top_answer = d["answer"].strip()
-                break
-
-        if top_answer:
-            answer = (
-                f"{top_answer}\n\n"
-                f"*(Lưu ý: Hướng dẫn kỹ thuật trên được trích xuất trực tiếp từ Cơ sở tri thức do mô hình Local LLM đang phản hồi chậm).* "
-            )
-        elif isinstance(err, TimeoutError) or "timed out" in str(err).lower() or "timeout" in str(err).lower():
+        if isinstance(err, TimeoutError):
             answer = (
                 "⚠️ **Thời gian phản hồi quá lâu:** Mô hình AI cục bộ (Ollama) đang bận hoặc phản hồi chậm hơn thời gian quy định (90 giây). "
                 "Vui lòng thử lại sau giây lát hoặc kiểm tra ứng dụng Ollama trên máy tính."
             )
-        elif isinstance(err, ConnectionError) or "kết nối" in str(err).lower() or "connection" in str(err).lower():
+        elif isinstance(err, ConnectionError):
             answer = (
                 "⚠️ **Không thể kết nối tới mô hình AI (Ollama):** Dịch vụ Local LLM chưa được khởi động trên máy tính (cổng 11434). "
                 "Vui lòng mở ứng dụng Ollama hoặc chạy lệnh `ollama serve` trong terminal."
@@ -282,8 +269,8 @@ def generate_rag_answer(
             retrieved_documents=retrieved_docs,
             entities=entities,
         )
-        # Neu validator FAIL: khong tra answer chua kiem chung ma dung thong bao an toan
-        if validation["status"] == "fail":
+        # Chi hien thi huong dan khi validator co du bang chung.
+        if validation["status"] != "pass":
             answer = SAFE_FALLBACK_MESSAGE
     else:
         validation = {
@@ -306,6 +293,12 @@ def generate_rag_answer(
         "llm_status": llm_status,
         "validation": validation,
     }
+
+
+def has_verified_answer(result: dict[str, Any]) -> bool:
+    """Chi gan nguon va huong dan cho cau tra loi da qua kiem dinh."""
+    validation = result.get("validation") or {}
+    return result.get("llm_status") == "success" and validation.get("status") == "pass"
 
 
 def generate_answer(query: str) -> str:

@@ -52,6 +52,7 @@ def get_or_create_collection(
 
     return active_client.get_or_create_collection(
         name=target_name,
+        configuration={"hnsw": {"space": "cosine"}},
         embedding_function=active_ef,
     )
 

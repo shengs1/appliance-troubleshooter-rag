@@ -88,6 +88,7 @@ def test_chat_with_mocked_rag_answer(auth_client: TestClient):
             }
         ],
         "llm_status": "success",
+        "validation": {"status": "pass"},
     }
 
     with patch("rag_chatbot.main.generate_rag_answer", return_value=mock_rag_result):

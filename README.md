@@ -75,13 +75,13 @@ flowchart TD
 | **FastAPI** | Backend API phục vụ các endpoint RESTful (port 8000), quản lý phiên, xác thực và các API dành cho Quản trị viên (Admin). |
 | **SQLite** | Cơ sở dữ liệu quan hệ cục bộ (`data/chat_history.db`) lưu trữ tài khoản, phân quyền, token đặt lại mật khẩu, cấu hình hệ thống mã hóa và lịch sử hội thoại bền vững. |
 | **Argon2id (`argon2-cffi`)** | Thuật toán băm mật khẩu an toàn theo tiêu chuẩn OWASP (m=65536, t=3, p=4), tự động nâng cấp mật khẩu cũ (rehash). |
-| **Brevo SMTP Relay** | Máy chủ chuyển tiếp thư điện tử tin cậy (TLS port 587) gửi email đặt lại mật khẩu an toàn, ổn định vào Hộp thư đến (Inbox). |
+| **Brevo SMTP Relay** | Máy chủ chuyển tiếp thư điện tử tin cậy (TLS port 587) gửi email đặt lại mật khẩu qua STARTTLS. Khả năng vào hộp thư đến phụ thuộc cấu hình của bên gửi và bên nhận. |
 | **AES Fernet (`cryptography`)** | Thuật toán mã hóa đối xứng AES-128-CBC kết hợp HMAC-SHA256, bảo mật cấu hình nhạy cảm (SMTP Key, tài khoản email) trong CSDL SQLite. |
 | **ChromaDB** | Vector Database lưu trữ 1.090 vector nhúng tài liệu kỹ thuật từ dataset thực tế. |
 | **BAAI/bge-m3** | Mô hình embedding đa ngôn ngữ hỗ trợ xuất sắc tiếng Việt (chạy qua `sentence-transformers`). |
 | **Neo4j** | Graph Database lưu trữ mạng lưới quan hệ có cấu trúc giữa Hãng $\rightarrow$ Thiết bị $\rightarrow$ Sự cố $\rightarrow$ Mã lỗi $\rightarrow$ Giải pháp. |
-| **Ollama (Qwen2.5:7B)** | Mô hình ngôn ngữ lớn chạy cục bộ trên máy tính, đảm bảo bảo mật và quyền riêng tư 100%. |
-| **uv & pytest** | Công cụ quản lý môi trường ảo siêu tốc và bộ 135 unit tests bao quát toàn diện các tầng hệ thống. |
+| **Ollama (Qwen2.5:7B)** | Mô hình ngôn ngữ lớn chạy cục bộ trên máy tính. Mã Python gọi API Ollama trực tiếp. |
+| **uv & pytest** | Công cụ quản lý môi trường ảo siêu tốc và bộ kiểm thử đơn vị và tích hợp. |
 
 ---
 
@@ -101,13 +101,13 @@ flowchart TD
   - Hỗ trợ kết nối chuẩn TLS qua cổng 587 của Brevo Relay, giúp email không bị chặn hoặc đưa vào thư mục rác (Spam).
 - **Mã hóa dữ liệu tại chỗ (Encryption at Rest với AES Fernet)**:
   - Cấu hình SMTP (bao gồm API Key và tài khoản) được mã hóa đối xứng an toàn trước khi lưu vào bảng `system_settings` trong SQLite.
-  - Ngay cả khi file CSDL `data/chat_history.db` bị trích xuất hoặc mở bằng công cụ xem SQLite thông thường, khóa SMTP vẫn hoàn toàn vô hại ở dạng chuỗi ciphertext ngẫu nhiên.
+  - Dữ liệu cấu hình được mã hóa bằng khóa riêng. Giữ khóa tách khỏi file SQLite.
 - **Bảo vệ bằng mã PIN & Cơ chế Mã số xóa khẩn cấp (Master Wipe Code)**:
   - **Mã PIN quản trị**: Bắt buộc nhập đúng mã PIN bảo vệ để truy cập menu điều chỉnh hoặc xem cấu hình SMTP (khóa bí mật luôn được ẩn `••••••••`).
-  - **Mã số xóa khẩn cấp (Wipe Code)**: Khi người dùng hoặc quản trị viên nhập mã này, toàn bộ tài khoản SMTP cũ và mã PIN trong CSDL sẽ được **tự động xóa sạch hoàn toàn**. Hệ thống ngay lập tức mở khóa cho phép thiết lập cấu hình mới mà **không đòi hỏi mật khẩu cũ**, sau đó yêu cầu thiết lập mã PIN mới cho các lần chỉnh sửa tiếp theo.
+  - **Mã xóa khẩn cấp** chỉ có hiệu lực sau khi được cấu hình. Khi chạy tương tác, script yêu cầu xác nhận trước khi xóa.
 - **Quy trình đặt lại mật khẩu an toàn**:
   - Gửi liên kết dạng: `http://localhost:8001/public/reset-password.html#token=<token>`.
-  - **Bảo mật phân đoạn (#hash)**: Token đặt trong URL fragment để không bao giờ bị ghi vào log máy chủ web hoặc rò rỉ qua header `Referer`.
+  - **Bảo mật phân đoạn (#hash)**: Token đặt trong URL fragment để trình duyệt không gửi fragment lên máy chủ web hoặc qua header `Referer`.
   - Frontend tự động xóa token khỏi thanh địa chỉ bằng `window.history.replaceState` ngay khi nạp trang.
   - **Bảo vệ chống spam**: Giới hạn khoảng cách tối thiểu 15 giây (Cooldown) và tối đa 3 yêu cầu/15 phút cho mỗi địa chỉ email.
   - **Bảo vệ mật khẩu cũ**: Khi người dùng yêu cầu reset hoặc gửi token sai/hết hạn, mật khẩu cũ trong CSDL **không bao giờ bị thay đổi hay bị hỏng**.
@@ -204,7 +204,7 @@ File database nằm tại đường dẫn: `data/chat_history.db`.
    - `password_reset_tokens`: Lịch sử các mã token đặt lại mật khẩu đã cấp.
    - `password_reset_rate_limits`: Lịch sử thời gian gửi yêu cầu để kiểm soát giới hạn tần suất gửi email.
    - `admin_audit_logs`: Nhật ký kiểm toán mọi hành động quản trị (khóa tài khoản, nâng quyền, đổi mật khẩu).
-   - `system_settings`: Cấu hình hệ thống được mã hóa. Cột `value` của khóa `smtp_config` chứa ciphertext đã mã hóa bằng AES Fernet, đảm bảo an toàn tuyệt đối ngay cả khi mở trực tiếp file SQLite.
+   - `system_settings`: Cấu hình hệ thống được mã hóa. Cột `value` của khóa `smtp_config` chứa ciphertext đã mã hóa bằng AES Fernet, cần khóa mã hóa tương thích để giải mã.
 
 #### Phương pháp 2: Xem nhanh bằng Python CLI
 ```powershell
@@ -293,7 +293,7 @@ DEBUG=True
 # Cấu hình Neo4j
 NEO4J_URI=bolt://localhost:7687
 NEO4J_USER=neo4j
-NEO4J_PASSWORD=your_password_here
+NEO4J_PASSWORD=<mật_khẩu_Neo4j_của_bạn>
 
 # Cấu hình ChromaDB
 CHROMA_PERSIST_DIRECTORY=./chroma_data
@@ -310,27 +310,31 @@ SQLITE_DB_PATH=data/chat_history.db
 FRONTEND_BASE_URL=http://localhost:8001
 CHAINLIT_PORT=8001
 API_PORT=8000
-CHAINLIT_AUTH_SECRET=dev-chainlit-auth-secret-change-in-production-32chars
+CHAINLIT_AUTH_SECRET=<khóa_ngẫu_nhiên_ít_nhất_32_ký_tự>
 ```
+
+Đặt `DB_ENCRYPTION_KEY` riêng, ít nhất 32 ký tự, trước khi lưu SMTP trong SQLite. Đặt `CHAINLIT_AUTH_SECRET` riêng khi triển khai. Có thể tạo từng khóa bằng `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`. Giữ khóa trong `.env`, ngoài Git.
+
+Nếu file SMTP được mã hóa bằng một khóa cũ, tiếp tục dùng khóa tương thích để nhập. Khi chuyển từ khóa mặc định cũ, cấu hình lại SMTP với khóa mới bằng thông tin từ nhà cung cấp. Tài khoản, hội thoại và dữ liệu tri thức không phụ thuộc khóa SMTP. Đăng nhập lại Chainlit sau khi nâng cấp vì các phiên cũ chưa có phiên bản xác thực.
 
 ### 4. Cấu hình Brevo SMTP gửi email (Tùy chọn nhưng khuyên dùng)
 Để kích hoạt tính năng gửi email đặt lại mật khẩu thực tế:
 ```powershell
 uv run python scripts/setup_smtp.py
 ```
-Nhập thông tin Brevo SMTP (Host: `smtp-relay.brevo.com`, Port: `587`, Username và SMTP Key). Nếu chưa cấu hình, hệ thống sẽ tự động sử dụng chế độ Dev Mock (in liên kết đặt lại mật khẩu ra màn hình console để kiểm thử tiện lợi).
+Nhập thông tin Brevo SMTP (Host: `smtp-relay.brevo.com`, Port: `587`, Username và SMTP Key). Chế độ ghi email giả lập phải bật rõ ràng với DEV_CAPTURE_RESET_EMAIL=true và chỉ chạy trong môi trường development hoặc test. Luồng SMTP thật không giữ token trong bộ nhớ thử.
 
 #### 4.1. Chia sẻ cấu hình SMTP cho đồng đội an toàn (Không làm mất tài khoản cũ)
 - **Người xuất cấu hình**: Chạy lệnh để xuất CSDL mẫu sạch chỉ chứa khóa SMTP mã hóa (0 user, không lộ lịch sử chat riêng tư):
   ```powershell
   uv run python scripts/export_clean_smtp_db.py
   ```
-  *(Tạo file `data/chat_history_smtp_template.db` để gửi cho đồng đội/bạn bè).*
+  Chọn tệp đích mới. Script từ chối ghi đè và từ chối đường dẫn trùng nguồn. Chỉ chuyển tệp cấu hình cho người được ủy quyền.
 - **Người nhận cấu hình**: Khi clone code về hoặc đã có tài khoản cũ trên máy, **tuyệt đối không ghi đè file database**. Hãy chạy lệnh import:
   ```powershell
   uv run python scripts/import_smtp_config.py
   ```
-  *(Script sẽ tự động nạp cấu hình SMTP vào CSDL hiện có mà bảo toàn nguyên vẹn 100% tài khoản và tin nhắn cũ).*
+  Script kiểm tra khả năng giải mã bằng khóa của máy nhận trước khi cập nhật các mục SMTP. Các bảng tài khoản và hội thoại không tham gia thao tác nhập.
 
 ### 5. Nạp dữ liệu vào cơ sở dữ liệu (chỉ chạy lần đầu)
 ```powershell
@@ -359,6 +363,8 @@ Các đường dẫn truy cập sau khi khởi động:
 
 ---
 
+Trình khởi động dừng với thông báo khi cổng 8000 hoặc 8001 đã được dùng. Khi tắt, nó chỉ dừng các tiến trình mà chính nó đã khởi chạy.
+
 ## Tài khoản Quản trị viên (Admin)
 
 Để tạo tài khoản Quản trị viên có toàn quyền truy cập hệ thống, chạy lệnh tiện ích:
@@ -374,29 +380,13 @@ Sau khi tạo:
 
 ---
 
+Khóa tài khoản và đổi mật khẩu thu hồi phiên API và làm hết hiệu lực phiên Chainlit. Khi xóa một tài khoản quản trị khác, giao diện yêu cầu mật khẩu hiện tại của quản trị viên đang thực hiện.
+
+Khi Ollama không sẵn sàng hoặc nội dung không vượt qua kiểm định, giao diện báo trạng thái hoặc từ chối an toàn. Liên kết nguồn hiển thị khi câu trả lời đã vượt qua kiểm định. Nhãn chính hãng dựa trên hostname đã phân tích.
+
 ## Kiểm thử tự động (Testing)
 
-Dự án sở hữu bộ kiểm thử tự động toàn diện được viết bằng `pytest` với **135 test cases** (phân bổ tương ứng 1:1 theo 14 module chức năng cốt lõi của hệ thống):
-
-| Module kiểm thử (`tests/`) | Số ca | Đạt (Passed) | Bỏ qua | Lỗi | Tỷ lệ Đạt (%) | Phạm vi kiểm tra |
-| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| `test_admin.py` | 16 | 16 | 0 | 0 | **100%** | Phân quyền RBAC, kiểm toán audit logs, bảo vệ tài khoản admin |
-| `test_answer_validator.py` | 13 | 13 | 0 | 0 | **100%** | Chống ảo giác mã lỗi, linh kiện lạ, kiểm tra nhất quán |
-| `test_api.py` | 8 | 8 | 0 | 0 | **100%** | Endpoint RESTful FastAPI, xác thực session cookie |
-| `test_auth_and_history.py` | 10 | 10 | 0 | 0 | **100%** | Băm Argon2id, quản lý phiên, cô lập lịch sử chat SQLite |
-| `test_chroma.py` | 5 | 5 | 0 | 0 | **100%** | Nạp 1.090 vector, tìm kiếm ngữ nghĩa BGE-M3 |
-| `test_config.py` | 8 | 8 | 0 | 0 | **100%** | Pydantic Settings, nạp biến môi trường `.env` |
-| `test_hybrid.py` | 14 | 13 *(14)* | 1 *(0)* | 0 | **100%** | Kết hợp ChromaDB + Neo4j, lọc metadata, Reranking |
-| `test_neo4j.py` | 8 | 2 *(8)* | 6 *(0)* | 0 | **100%** | Ràng buộc Cypher, kết nối Graph DB, quan hệ sự cố |
-| `test_password_reset.py` | 15 | 15 | 0 | 0 | **100%** | Token URL fragment #hash, rate limit, bảo vệ mật khẩu |
-| `test_rag.py` | 9 | 9 | 0 | 0 | **100%** | Context RAG, định dạng prompt, gọi Ollama Qwen2.5 |
-| `test_scope.py` | 11 | 11 | 0 | 0 | **100%** | Scope Guard, từ điển triệu chứng, chặn ngoài phạm vi |
-| `test_smtp_db.py` | 4 | 4 | 0 | 0 | **100%** | Mã hóa AES Fernet NIST PBKDF2, PIN, Wipe Code |
-| `test_ui.py` | 14 | 14 | 0 | 0 | **100%** | Giao diện Chainlit, Composer, các nút điều hướng |
-| `test_vietnamese.py` | 15 | 15 | 0 | 0 | **100%** | Chuẩn hóa tiếng Việt, alias hãng/thiết bị, tách mã lỗi |
-| **Tổng cộng 14 module** | **135** | **128** *(135)* | **7** *(0)* | **0** | **100%** | **Toàn diện mọi tầng logic mã nguồn phần mềm** |
-
-*(Ghi chú: 7 ca kiểm thử Neo4j tự động skip khi Neo4j Desktop chưa mở; khi bật Neo4j Desktop thì đạt 135/135 - 100% passed).*
+Chạy pytest để xem số ca đạt, thất bại và bỏ qua của môi trường hiện tại. Các ca tích hợp yêu cầu Neo4j đã nạp dữ liệu. Xem [EVALUATION.md](EVALUATION.md) để biết phạm vi lần kiểm thử gần nhất.
 
 ```powershell
 # Chạy toàn bộ kiểm thử
@@ -471,7 +461,7 @@ appliance-troubleshooter-rag/
 │       ├── retrieval.py                 # Truy vấn kết hợp Hybrid Retrieval (ChromaDB + Neo4j + Reranking)
 │       ├── scope.py                     # Bộ lọc phát hiện và chặn câu hỏi ngoài phạm vi
 │       └── vietnamese.py                # Xử lý tiếng Việt (bỏ dấu, alias, tách khoảng trắng mã lỗi)
-├── tests/                               # Thư mục kiểm thử tự động (14 module cốt lõi, 135 test cases)
+├── tests/                               # Thư mục kiểm thử đơn vị, tích hợp và hồi quy
 │   ├── conftest.py                      # Cấu hình fixtures và CSDL test cô lập
 │   ├── test_admin.py                    # Kiểm thử quyền Quản trị viên và bảng điều khiển
 │   ├── test_answer_validator.py         # Kiểm thử chống ảo giác câu trả lời (Answer Validator)

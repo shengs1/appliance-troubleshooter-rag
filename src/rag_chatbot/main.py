@@ -20,6 +20,7 @@ Nhiem vu:
 from __future__ import annotations
 
 from typing import Any, Optional
+import logging
 import os
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -46,7 +47,7 @@ from rag_chatbot.database import (
     get_admin_users,
     get_conversation_by_id,
     get_conversation_messages,
-    get_db_connection,
+    update_user_password,
     get_user_by_id,
     get_user_conversations,
     init_db,
@@ -55,7 +56,7 @@ from rag_chatbot.database import (
     update_user_role,
     update_user_status,
 )
-from rag_chatbot.rag import generate_rag_answer
+from rag_chatbot.rag import generate_rag_answer, has_verified_answer
 from rag_chatbot.retrieval import extract_matching_sources
 
 
@@ -68,6 +69,8 @@ app = FastAPI(
     description="API tra cuu huong dan xu ly su co thiet bi dien tu gia dung su dung RAG",
     version="0.2.0",
 )
+
+logger = logging.getLogger(__name__)
 
 # Cau hinh CORS cho phep Chainlit UI (port 8001) goi REST API an toan
 app.add_middleware(
@@ -84,7 +87,7 @@ app.add_middleware(
 async def add_security_headers(request: Request, call_next):
     """Tu dong thiet lap cac tieu chuan bao mat HTTPS va tieu de HTTP Security Headers."""
     response = await call_next(request)
-    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    is_https = request.url.scheme == "https"
     if is_https:
         # HSTS (HTTP Strict Transport Security): bat buoc truyen thong ma hoa HTTPS
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
@@ -173,6 +176,12 @@ class ResetPasswordRequest(BaseModel):
     """Du lieu dau vao cho endpoint POST /auth/reset-password."""
     token: str = Field(..., description="Ma token khoi phuc nhan duoc tu email")
     new_password: str = Field(..., min_length=6, description="Mat khau moi (toi thieu 6 ky tu)")
+
+
+class AdminDeleteRequest(BaseModel):
+    """Mat khau cua admin dang thao tac, neu xoa mot admin khac."""
+
+    current_password: str
 
 
 class AdminChangePasswordRequest(BaseModel):
@@ -331,7 +340,7 @@ def login(request: LoginRequest, req: Request, response: Response) -> LoginRespo
     raw_token, _ = create_user_session(user["id"])
 
     # Thiet lap cookie HttpOnly an toan (tu dong Secure khi ket noi HTTPS)
-    is_secure = req.url.scheme == "https" or req.headers.get("x-forwarded-proto") == "https"
+    is_secure = req.url.scheme == "https"
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=raw_token,
@@ -521,7 +530,7 @@ def chat(
         # Trich xuat nguon tham khao neu khong phai rejected scope
         sources: list[str] = []
         retrieved_docs = rag_result.get("retrieved_documents", [])
-        if rag_result.get("llm_status") != "refused_scope" and retrieved_docs:
+        if has_verified_answer(rag_result) and retrieved_docs:
             sources = extract_matching_sources(retrieved_docs, clean_question)
 
         # Luu ca cau hoi cua user va cau tra loi cua bot trong cung mot transaction
@@ -543,11 +552,12 @@ def chat(
         )
     except HTTPException:
         raise
-    except Exception as exc:
+    except Exception:
+        logger.exception("Không xử lý được yêu cầu RAG.")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Lỗi hệ thống khi xử lý câu hỏi: {exc}",
-        )
+            detail="Lỗi hệ thống khi xử lý câu hỏi. Vui lòng thử lại sau.",
+        ) from None
 
 
 # 7. Cac endpoint Quan tri he thong (Admin API)
@@ -692,7 +702,9 @@ def admin_trigger_password_reset(
         )
 
     # Goi quy trinh quen mat khau an toan
-    request_password_reset(email=target_user["email"])
+    sent, message = request_password_reset(email=target_user["email"], report_delivery=True)
+    if not sent:
+        raise HTTPException(status_code=400, detail=message)
 
     # Ghi nhat ky kiem toan thao tac quan tri
     record_admin_audit_log(
@@ -713,7 +725,7 @@ def admin_trigger_password_reset(
 )
 def admin_delete_user(
     user_id: str,
-    admin_password: Optional[str] = Query(None, description="Mật khẩu xác thực bảo mật bắt buộc khi xóa tài khoản Quản trị viên"),
+    payload: AdminDeleteRequest | None = None,
     current_admin: dict[str, Any] = Depends(require_admin),
 ) -> GenericMessageResponse:
     """Xóa tài khoản người dùng, toàn bộ phiên đăng nhập và lịch sử trò chuyện.
@@ -721,13 +733,13 @@ def admin_delete_user(
     Bảo vệ an toàn:
     - Admin không thể tự xóa chính mình.
     - Không thể xóa Quản trị viên cuối cùng còn hoạt động trong hệ thống.
-    - Khi xóa tài khoản Quản trị viên, bắt buộc phải cung cấp đúng mật khẩu bảo mật (123456789).
+    - Khi xóa một quản trị viên, xác thực lại mật khẩu của người thực hiện.
     """
     try:
         result = delete_user_permanently(
             target_user_id=user_id,
             admin_id=current_admin["id"],
-            admin_password=admin_password,
+            admin_password=payload.current_password if payload else None,
         )
         return GenericMessageResponse(message=result["message"])
     except ValueError as err:
@@ -748,12 +760,8 @@ def admin_change_password(
 ) -> GenericMessageResponse:
     """Admin truc tiep doi mat khau cho tai khoan Admin ma khong can qua luong email."""
     new_hash = hash_password(payload.new_password)
-    with get_db_connection() as conn:
-        conn.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?;",
-            (new_hash, current_admin["id"]),
-        )
-        conn.commit()
+    if not update_user_password(current_admin["id"], new_hash):
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản.")
 
     record_admin_audit_log(
         admin_id=current_admin["id"],

@@ -39,38 +39,26 @@ if (Test-Path .env) {
     }
 }
 
-# Dam bao CHAINLIT_AUTH_SECRET luon ton tai de Chainlit Authentication khong loi
-if (-not $env:CHAINLIT_AUTH_SECRET) {
-    $env:CHAINLIT_AUTH_SECRET = "dev-chainlit-auth-secret-change-in-production-32chars"
+# 2. Kiem tra cong, giu nguyen cac tien trinh dang chay.
+foreach ($port in @($apiPort, $chainlitPort)) {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
+    try {
+        $listener.Start()
+    } catch [System.Net.Sockets.SocketException] {
+        Write-Error "Không thể mở cổng $port. Hãy kiểm tra dịch vụ đang dùng cổng."
+        exit 1
+    } finally {
+        $listener.Stop()
+    }
 }
 
-# 2. Kiem tra va khoi tao Database
-Write-Host "`n[2/4] Khoi tao co so du lieu SQLite (neu chua ton tai)..." -ForegroundColor Yellow
+# 3. Kiem tra va khoi tao Database
+Write-Host "`n[3/4] Khoi tao co so du lieu SQLite (neu chua ton tai)..." -ForegroundColor Yellow
 & uv run python -c "from rag_chatbot.database import init_db; init_db(); print('  -> SQLite Database da san sang.')"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[LOI] Khoi tao co so du lieu that bai!" -ForegroundColor Red
     exit 1
 }
-
-# 3. Kiem tra va giai phong Port (neu bi chiem dung)
-Write-Host "`n[3/4] Kiem tra va giai phong cong mang..." -ForegroundColor Yellow
-function Free-Port([int]$port) {
-    $conns = Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue
-    if ($conns) {
-        $pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique
-        foreach ($p in $pids) {
-            if ($p -gt 0) {
-                Write-Host "  -> Tu dong giai phong tien trinh chiem cong $port (PID: $p)..." -ForegroundColor Yellow
-                & taskkill /PID $p /T /F 2>&1 | Out-Null
-            }
-        }
-        Start-Sleep -Milliseconds 500
-    }
-}
-
-Free-Port $apiPort
-Free-Port $chainlitPort
-Write-Host "  -> Cong API ($apiPort) va Cong Chainlit ($chainlitPort) da san sang." -ForegroundColor Green
 
 # 4. Hien thi thong tin dich vu
 $displayHost = "localhost"
@@ -88,11 +76,10 @@ Write-Host "====================================================================
 # Khoi dong 2 tien trinh doc lap (Tat DEBUG flag cho Chainlit de khong spam websocket log)
 $prevDebug = $env:DEBUG
 $env:DEBUG = "false"
-$fastApiProcess = Start-Process -FilePath "uv" -ArgumentList "run uvicorn rag_chatbot.main:app --host $apiHost --port $apiPort" -PassThru -NoNewWindow
-$chainlitProcess = Start-Process -FilePath "uv" -ArgumentList "run chainlit run src/rag_chatbot/chainlit_app.py --host $chainlitHost --port $chainlitPort -h -w" -PassThru -NoNewWindow
-$env:DEBUG = $prevDebug
-
 try {
+    $fastApiProcess = Start-Process -FilePath "uv" -ArgumentList "run uvicorn rag_chatbot.main:app --host $apiHost --port $apiPort" -PassThru -NoNewWindow
+    $chainlitProcess = Start-Process -FilePath "uv" -ArgumentList "run chainlit run src/rag_chatbot/chainlit_app.py --host $chainlitHost --port $chainlitPort -h -w" -PassThru -NoNewWindow
+    $env:DEBUG = $prevDebug
     # Cho tien trinh hoat dong
     while ($true) {
         Start-Sleep -Seconds 2
@@ -107,6 +94,7 @@ try {
     }
 }
 finally {
+    $env:DEBUG = $prevDebug
     Write-Host "`nDang dung cac tien trinh nen..." -ForegroundColor Yellow
     if ($fastApiProcess -and -not $fastApiProcess.HasExited) {
         & taskkill /PID $fastApiProcess.Id /T /F 2>&1 | Out-Null
@@ -116,7 +104,5 @@ finally {
         & taskkill /PID $chainlitProcess.Id /T /F 2>&1 | Out-Null
         Write-Host "  -> Da dung Chainlit (PID: $($chainlitProcess.Id))" -ForegroundColor Gray
     }
-    Free-Port $apiPort
-    Free-Port $chainlitPort
     Write-Host "He thong da tat hoan toan." -ForegroundColor Green
 }

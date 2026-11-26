@@ -13,6 +13,7 @@ Cach su dung:
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -20,7 +21,7 @@ import sys
 # Dam bao import duoc rag_chatbot tu thu muc src
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from rag_chatbot.database import init_db
+from rag_chatbot.database import decrypt_setting_value, init_db
 
 
 def import_smtp_config(
@@ -29,17 +30,16 @@ def import_smtp_config(
 ) -> None:
     source_path = Path(source_db_path)
     target_path = Path(target_db_path)
+    if source_path.resolve() == target_path.resolve():
+        raise ValueError("Tệp nguồn và tệp đích phải khác nhau.")
 
     if not source_path.exists():
         print(f"[LOI] Khong tim thay file CSDL mau chua SMTP tai: {source_path}")
         print("Vui long kiem tra lai duong dan file.")
         return
 
-    # Dam bao file target da co schema day du (neu file chua ton tai se tu tao)
-    init_db(db_path=str(target_path))
-
     # 1. Doc cac ban ghi cau hinh SMTP tu source
-    src_conn = sqlite3.connect(source_path)
+    src_conn = sqlite3.connect(source_path.resolve().as_uri() + "?mode=ro", uri=True)
     src_conn.row_factory = sqlite3.Row
     settings = src_conn.execute(
         "SELECT key, value, updated_at FROM system_settings WHERE key IN ('smtp_config', 'smtp_admin_pin', 'smtp_wipe_code');"
@@ -49,6 +49,13 @@ def import_smtp_config(
     if not settings:
         print("[CANH BAO] File nguon khong chua cau hinh SMTP nao trong system_settings.")
         return
+
+    encrypted = next((row["value"] for row in settings if row["key"] == "smtp_config"), "")
+    clear_config = decrypt_setting_value(encrypted)
+    if not clear_config or not isinstance(json.loads(clear_config), dict):
+        raise ValueError("Tệp mẫu không có cấu hình SMTP đọc được. Kiểm tra khóa mã hóa trước khi nhập.")
+
+    init_db(db_path=str(target_path))
 
     # 2. Nap vao file dich ma khong dung den bang users hay messages
     dst_conn = sqlite3.connect(target_path)
@@ -93,4 +100,7 @@ if __name__ == "__main__":
         help="Duong dan file CSDL can nap (mac dinh: data/chat_history.db)",
     )
     args = parser.parse_args()
-    import_smtp_config(source_db_path=args.source, target_db_path=args.target)
+    try:
+        import_smtp_config(source_db_path=args.source, target_db_path=args.target)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None

@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     # Cau hinh ket noi Neo4j (Graph Database)
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"
-    neo4j_password: str = "password123"
+    neo4j_password: str = ""
 
     # Cau hinh ket noi ChromaDB (Vector Database)
     chroma_persist_directory: str = "./chroma_data"
@@ -47,8 +47,8 @@ class Settings(BaseSettings):
     # Cau hinh co so du lieu quan he SQLite & phien dang nhap
     sqlite_db_path: str = "data/chat_history.db"
     session_expire_days: int = 7
-    session_secret_key: str = "dev-secret-key-change-in-production"
-    db_encryption_key: str = "rag-chatbot-production-grade-encryption-key-256bit"
+    session_secret_key: str = ""
+    db_encryption_key: str = ""
 
     # Cau hinh SMTP gui email & Dat lai mat khau
     smtp_host: str = "localhost"
@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = "noreply@ragchatbot.local"
     smtp_use_tls: bool = True
+    dev_capture_reset_email: bool = False
     frontend_base_url: str = "http://localhost:8001"
     password_reset_expire_minutes: int = 15
     password_reset_rate_limit_count: int = 3
@@ -64,7 +65,7 @@ class Settings(BaseSettings):
     password_reset_cooldown_seconds: int = 15
 
     # Cau hinh Chainlit UI
-    chainlit_auth_secret: str = "dev-chainlit-auth-secret-change-in-production-32chars"
+    chainlit_auth_secret: str = ""
     chainlit_port: int = 8001
 
     # Cau hinh Pydantic Settings

@@ -58,6 +58,8 @@ class SQLiteDataLayer(BaseDataLayer):
             identifier=user["username"],
             createdAt=user.get("created_at") or datetime.now(timezone.utc).isoformat(),
             metadata={
+                "id": user["id"],
+                "auth_version": user["auth_version"],
                 "role": user.get("role", "user"),
                 "status": user.get("status", "active"),
                 "email": user.get("email"),
@@ -65,31 +67,8 @@ class SQLiteDataLayer(BaseDataLayer):
         )
 
     async def create_user(self, user: User) -> Optional[PersistedUser]:
-        """Tao user moi (neu can)."""
-        existing = await self.get_user(user.identifier)
-        if existing:
-            return existing
-
-        now_str = datetime.now(timezone.utc).isoformat()
-        user_id = str(uuid.uuid4())
-        role = user.metadata.get("role", "user") if user.metadata else "user"
-        email = user.metadata.get("email") if user.metadata else None
-        with get_db_connection(self.db_path) as conn:
-            conn.execute(
-                """
-                INSERT INTO users (id, username, email, password_hash, role, status, created_at)
-                VALUES (?, ?, ?, '', ?, 'active', ?);
-                """,
-                (user_id, user.identifier, email, role, now_str),
-            )
-            conn.commit()
-
-        return PersistedUser(
-            id=user_id,
-            identifier=user.identifier,
-            createdAt=now_str,
-            metadata={"role": role, "status": "active", "email": email},
-        )
+        """Tai khoan duoc tao qua API dang ky hoac script admin."""
+        return await self.get_user(user.identifier)
 
     async def get_thread_author(self, thread_id: str) -> str:
         """Tra ve identifier hoac id cua user so huu thread."""

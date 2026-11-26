@@ -197,11 +197,14 @@ def create_admin_user(
             cursor.execute(
                 """
                 UPDATE users
-                SET role = 'admin', status = 'active', password_hash = ?, email = ?, username = ?
+                SET role = 'admin', status = 'active', password_hash = ?, email = ?, username = ?,
+                    auth_version = auth_version + 1
                 WHERE id = ?;
                 """,
                 (password_hash, clean_e, clean_u, user_id),
             )
+            cursor.execute("DELETE FROM sessions WHERE user_id = ?;", (user_id,))
+            cursor.execute("DELETE FROM password_reset_tokens WHERE user_id = ?;", (user_id,))
         else:
             user_id = str(uuid.uuid4())
             cursor.execute(
@@ -231,7 +234,7 @@ def authenticate_user(username: str, password: str, db_path: str | None = None) 
     with get_db_connection(db_path) as conn:
         row = conn.execute(
             """
-            SELECT id, username, email, role, status, password_hash, created_at, last_login_at
+            SELECT id, username, email, role, status, password_hash, auth_version, created_at, last_login_at
             FROM users
             WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?);
             """,
@@ -254,8 +257,8 @@ def authenticate_user(username: str, password: str, db_path: str | None = None) 
         if needs_rehash(row["password_hash"]):
             new_argon2_hash = hash_password(password)
             conn.execute(
-                "UPDATE users SET last_login_at = ?, password_hash = ? WHERE id = ?;",
-                (now_str, new_argon2_hash, row["id"]),
+                "UPDATE users SET last_login_at = ?, password_hash = ? WHERE id = ? AND password_hash = ?;",
+                (now_str, new_argon2_hash, row["id"], row["password_hash"]),
             )
         else:
             conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?;", (now_str, row["id"]))
@@ -267,6 +270,7 @@ def authenticate_user(username: str, password: str, db_path: str | None = None) 
             "email": row["email"],
             "role": row["role"],
             "status": row["status"],
+            "auth_version": row["auth_version"],
             "created_at": row["created_at"],
             "last_login_at": now_str,
         }
@@ -276,6 +280,8 @@ def request_password_reset(
     email: str,
     client_ip: str | None = None,
     db_path: str | None = None,
+    *,
+    report_delivery: bool = False,
 ) -> tuple[bool, str]:
     """Xu ly yeu cau dat lai mat khau qua email.
     
@@ -289,8 +295,7 @@ def request_password_reset(
         return False, "Địa chỉ email không đúng định dạng."
 
     generic_success_msg = (
-        f"Đã gửi email khôi phục mật khẩu thành công! "
-        f"Nếu email thuộc tài khoản hợp lệ, hướng dẫn khôi phục sẽ được gửi đến hộp thư của bạn."
+        "Nếu email thuộc tài khoản hợp lệ, hướng dẫn khôi phục sẽ được gửi đến hộp thư của bạn."
     )
 
     settings = get_settings()
@@ -316,15 +321,22 @@ def request_password_reset(
 
     # 5. Tim nguoi dung theo email
     user = get_user_by_email(clean_email, db_path=db_path)
-    if not user:
-        # Anti-enumeration: Khong tiet lo email khong ton tai
+    if not user or user["status"] != "active":
+        if report_delivery:
+            return False, "Tài khoản chưa sẵn sàng để nhận email khôi phục."
         return True, generic_success_msg
 
     # 6. Sinh token va gui email
     raw_token, _ = create_password_reset_token(user["id"], db_path=db_path)
     reset_url = build_reset_password_url(raw_token)
-    send_password_reset_email(clean_email, reset_url, raw_token)
-
+    if not send_password_reset_email(clean_email, reset_url, raw_token, db_path=db_path):
+        with get_db_connection(db_path) as conn:
+            conn.execute(
+                "DELETE FROM password_reset_tokens WHERE token_hash = ?;",
+                (hash_session_token(raw_token),),
+            )
+        if report_delivery:
+            return False, "Không gửi được email khôi phục. Kiểm tra cấu hình SMTP."
     return True, generic_success_msg
 
 
@@ -338,7 +350,7 @@ def reset_password_with_token(
     Quy trinh:
     1. Kiem tra token hop le (ton tai, chua su dung, chua het han).
     2. Validate mat khau moi (do dai toi thieu 6 ky tu).
-    3. Hash mat khau moi bang bcrypt.
+    3. Hash mat khau moi bang Argon2id.
     4. Cap nhat vao CSDL, danh dau token da dung (used_at) va thu hoi toan bo session hien co.
     """
     clean_token = (raw_token or "").strip()
@@ -353,12 +365,15 @@ def reset_password_with_token(
         return False, "Mã khôi phục không hợp lệ, đã được sử dụng hoặc đã hết hạn."
 
     new_hash = hash_password(new_password)
-    update_user_password(
+    updated = update_user_password(
         user_id=token_info["user_id"],
         new_password_hash=new_hash,
         reset_token_id=token_info["id"],
         db_path=db_path,
     )
+
+    if not updated:
+        return False, "Mã khôi phục không hợp lệ, đã được sử dụng hoặc đã hết hạn."
 
     return True, "Đặt lại mật khẩu thành công. Vui lòng đăng nhập bằng mật khẩu mới."
 

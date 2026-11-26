@@ -28,6 +28,8 @@ def export_clean_smtp_db(
 ) -> None:
     source_path = Path(source_db_path)
     output_path = Path(output_db_path)
+    if source_path.resolve() == output_path.resolve():
+        raise ValueError("Tệp nguồn và tệp đích phải khác nhau.")
 
     if not source_path.exists():
         print(f"[LOI] Khong tim thay CSDL goc tai: {source_path}")
@@ -45,11 +47,13 @@ def export_clean_smtp_db(
         print("[CANH BAO] CSDL goc chua co cau hinh SMTP trong bang system_settings.")
         return
 
-    # 2. Xoa file dich neu da ton tai de tao file moi hoan toan
-    if output_path.exists():
-        output_path.unlink()
-
-    # 3. Khoi tao schema day du tren file dich
+    # Exclusive creation also prevents concurrent exports from replacing a file.
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with output_path.open("xb"):
+            pass
+    except FileExistsError:
+        raise FileExistsError("Tệp đích đã tồn tại. Hãy chọn một tên tệp mới.") from None
     init_db(db_path=str(output_path))
 
     # 4. Chep cac ban ghi SMTP ma hoa vao bang system_settings cua file dich
@@ -85,5 +89,8 @@ if __name__ == "__main__":
         help="Duong dan file CSDL dich can tao (mac dinh: data/chat_history_smtp_template.db)",
     )
     args = parser.parse_args()
-    export_clean_smtp_db(output_db_path=args.output)
+    try:
+        export_clean_smtp_db(output_db_path=args.output)
+    except (ValueError, FileExistsError) as exc:
+        raise SystemExit(str(exc)) from None
 

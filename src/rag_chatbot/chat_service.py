@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from rag_chatbot.rag import generate_rag_answer
+from rag_chatbot.rag import generate_rag_answer, has_verified_answer
 from rag_chatbot.retrieval import analyze_source_authority, extract_matching_sources
 
 
@@ -24,14 +24,14 @@ def chat_fn(
     # Trich xuat nguon tham khao tu tai lieu phu hop nhat neu khong bi tu choi
     sources: list[str] = []
     retrieved_docs = result.get("retrieved_documents", [])
-    if result.get("llm_status") != "refused_scope" and retrieved_docs:
+    if has_verified_answer(result) and retrieved_docs:
         sources = extract_matching_sources(retrieved_docs, clean_message)
 
     validation = result.get("validation")
     if validation and validation.get("status") == "pass" and result.get("llm_status") == "success":
         answer += "\n\n*(Đã kiểm tra câu trả lời theo tài liệu nguồn)*"
 
-    if result.get("llm_status") != "refused_scope" and answer:
+    if has_verified_answer(result) and answer:
         answer += (
             "\n\n---\n"
             "> ⚡ **CẢNH BÁO AN TOÀN ĐIỆN & PHÂN QUYỀN THAO TÁC:**\n"

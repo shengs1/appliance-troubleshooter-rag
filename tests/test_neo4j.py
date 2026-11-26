@@ -38,7 +38,7 @@ def test_neo4j_config_loaded():
     settings = get_settings()
     assert settings.neo4j_uri.startswith("bolt://")
     assert settings.neo4j_user == "neo4j"
-    assert len(settings.neo4j_password) > 0
+    assert isinstance(settings.neo4j_password, str)
 
 
 @pytest.mark.skipif(not is_neo4j_online(), reason="Máy chủ Neo4j chưa khởi động (cổng 7687 offline)")

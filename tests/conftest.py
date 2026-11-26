@@ -16,6 +16,10 @@ import pytest
 _TEST_TEMP_DIR = tempfile.TemporaryDirectory(prefix="rag_test_db_")
 _TEST_DB_PATH = str(Path(_TEST_TEMP_DIR.name) / "test_chat_history.db")
 os.environ["SQLITE_DB_PATH"] = _TEST_DB_PATH
+os.environ["APP_ENV"] = "test"
+os.environ["DEV_CAPTURE_RESET_EMAIL"] = "true"
+os.environ["DB_ENCRYPTION_KEY"] = "test-only-smtp-encryption-fixture-key"
+os.environ["CHAINLIT_AUTH_SECRET"] = "test-only-chainlit-auth-fixture-key"
 
 from rag_chatbot.config import get_settings
 get_settings.cache_clear()

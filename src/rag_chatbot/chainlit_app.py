@@ -28,20 +28,25 @@ for _noisy_logger in [
     logging.getLogger(_noisy_logger).setLevel(logging.INFO)
 
 from dotenv import load_dotenv
+from secrets import token_urlsafe
+from rag_chatbot.config import get_settings
 
-# Load .env va dam bao bien moi truong CHAINLIT_AUTH_SECRET luon ton tai truoc khi Chainlit kiem tra
 load_dotenv()
-if not os.environ.get("CHAINLIT_AUTH_SECRET"):
-    from rag_chatbot.config import get_settings
-    os.environ["CHAINLIT_AUTH_SECRET"] = get_settings().chainlit_auth_secret or "dev-chainlit-auth-secret-change-in-production-32chars"
+settings = get_settings()
+if not settings.chainlit_auth_secret:
+    if settings.app_env not in {"development", "test"}:
+        raise RuntimeError("Phải cấu hình CHAINLIT_AUTH_SECRET khi triển khai.")
+    os.environ["CHAINLIT_AUTH_SECRET"] = token_urlsafe(32)
+elif len(settings.chainlit_auth_secret) < 32:
+    raise RuntimeError("CHAINLIT_AUTH_SECRET phải có ít nhất 32 ký tự.")
 
 import chainlit as cl
 from chainlit.user import User
 
 from rag_chatbot.auth import authenticate_user, create_user_session, request_password_reset
 from rag_chatbot.chainlit_data_layer import SQLiteDataLayer
-from rag_chatbot.config import get_settings
 from rag_chatbot.database import (
+    init_db,
     count_active_admins,
     get_admin_audit_logs,
     get_admin_stats,
@@ -52,11 +57,44 @@ from rag_chatbot.database import (
     update_user_role,
     update_user_status,
 )
-from rag_chatbot.rag import generate_rag_answer
+from rag_chatbot.rag import generate_rag_answer, has_verified_answer
 from rag_chatbot.retrieval import analyze_source_authority, extract_matching_sources
 
 # Patch Chainlit's avatar endpoint to support Vietnamese author names safely
 import chainlit.server as cl_server
+import chainlit.auth as cl_auth
+from chainlit.auth.jwt import decode_jwt
+from jwt import InvalidTokenError
+
+init_db()
+
+
+def get_active_chainlit_user(user: User | None) -> dict[str, Any] | None:
+    """Kiem tra lai id, trang thai va phien ban phien trong SQLite."""
+    metadata = user.metadata if user and user.metadata else {}
+    user_id = metadata.get("id")
+    if not user_id:
+        return None
+    account = get_user_by_id(user_id)
+    if not account or account["status"] != "active":
+        return None
+    if metadata.get("auth_version") != account["auth_version"]:
+        return None
+    return account
+
+
+def decode_active_chainlit_jwt(token: str) -> User:
+    """Xac minh JWT cua Chainlit va doi chieu phien voi CSDL ung dung."""
+    user = decode_jwt(token)
+    if not get_active_chainlit_user(user):
+        raise InvalidTokenError("Phiên đăng nhập không còn hiệu lực.")
+    return user
+
+
+# Both the authenticated dependencies and the JWT login route must reject revoked sessions.
+cl_auth.decode_jwt = decode_active_chainlit_jwt
+cl_server.decode_jwt = decode_active_chainlit_jwt
+
 from starlette.responses import FileResponse
 from pathlib import Path
 import mimetypes
@@ -127,7 +165,10 @@ def auth_callback(username: str, password: str) -> Optional[User]:
     Chap nhan username hoac email.
     Tu choi cac tai khoan bi khoa (status == 'locked').
     """
-    user = authenticate_user(username, password)
+    try:
+        user = authenticate_user(username, password)
+    except ValueError:
+        return None
     if not user:
         return None
 
@@ -139,6 +180,7 @@ def auth_callback(username: str, password: str) -> Optional[User]:
         identifier=user["username"],
         metadata={
             "id": user["id"],
+            "auth_version": user["auth_version"],
             "role": role,
             "email": user.get("email"),
             "status": user.get("status", "active"),
@@ -152,17 +194,8 @@ def auth_callback(username: str, password: str) -> Optional[User]:
 
 def check_admin_privilege(user: Optional[User]) -> dict[str, Any] | None:
     """Xac thuc quyen Quản trị viên truc tiep tu CSDL backend (khong tin cay cache browser)."""
-    if not user or not user.metadata:
-        return None
-    user_id = user.metadata.get("id")
-    if not user_id:
-        db_user = get_user_by_username(user.identifier)
-    else:
-        db_user = get_user_by_id(user_id)
-
-    if db_user and db_user.get("role") == "admin" and db_user.get("status") == "active":
-        return db_user
-    return None
+    account = get_active_chainlit_user(user)
+    return account if account and account["role"] == "admin" else None
 
 
 # ==============================================================================
@@ -257,6 +290,9 @@ async def on_chat_resume(thread: cl.types.ThreadDict):
 @cl.action_callback("quick_sample_question")
 async def on_quick_sample_question(action: cl.Action):
     """Callback xu ly khi nguoi dung bam vao mot trong cac cau hoi goi y mau."""
+    if not get_active_chainlit_user(cl.user_session.get("user")):
+        await cl.Message(content="Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.").send()
+        return
     query = action.payload.get("query", "")
     if query:
         # Dong bo cap nhat tieu de cuoc hoi thoai thanh dung cau hoi mau tieng Viet trong sidebar
@@ -301,6 +337,9 @@ async def on_message(message: cl.Message):
         return
 
     current_user: Optional[User] = cl.user_session.get("user")
+    if not get_active_chainlit_user(current_user):
+        await cl.Message(content="Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.").send()
+        return
 
     # 1. Xu ly lenh Quan tri /admin trong Chainlit: huong dan su dung nut tren Header
     if user_query.lower().startswith("/admin"):
@@ -366,7 +405,7 @@ async def on_message(message: cl.Message):
     retrieved_docs = rag_result.get("retrieved_documents", [])
 
     # Trich xuat nguon tham khao phu hop va phan tich tinh chinh hang
-    matching_sources = extract_matching_sources(retrieved_docs, user_query)
+    matching_sources = extract_matching_sources(retrieved_docs, user_query) if has_verified_answer(rag_result) else []
     source_section = ""
     if matching_sources:
         source_lines = []
@@ -379,7 +418,7 @@ async def on_message(message: cl.Message):
 
     # Canh bao an toan dien & Phan biet thao tac Nguoi dung va Ky thuat vien
     safety_section = ""
-    if rag_result.get("llm_status") != "refused_scope" and raw_answer:
+    if has_verified_answer(rag_result) and raw_answer:
         safety_section = (
             "\n\n> ⚡ **CẢNH BÁO AN TOÀN ĐIỆN & PHÂN QUYỀN THAO TÁC:**\n"
             "> - 👤 **Dành cho Người dùng:** Luôn ngắt nguồn điện (rút phích cắm hoặc cúp aptomat) trước khi kiểm tra hoặc vệ sinh máy. Chỉ thực hiện vệ sinh bên ngoài, kiểm tra nguồn điện, nguồn nước hoặc thao tác theo hướng dẫn sử dụng.\n"
@@ -604,15 +643,22 @@ async def on_admin_trigger_reset(action: cl.Action):
         return
 
     user_id = action.payload.get("user_id")
-    target_username = action.payload.get("username", user_id)
-    target_email = action.payload.get("email")
+    target = get_user_by_id(user_id) if user_id else None
+    if not target:
+        await cl.Message(content="Không tìm thấy tài khoản.").send()
+        return
+    target_username = target["username"]
+    target_email = target["email"]
 
     if not target_email:
         await cl.Message(content=f"❌ Tài khoản **{target_username}** chưa có địa chỉ email.").send()
         return
 
     # Gui yeu cau quen mat khau an toan qua SMTP service
-    success, msg = request_password_reset(email=target_email)
+    success, msg = request_password_reset(email=target_email, report_delivery=True)
+    if not success:
+        await cl.Message(content=msg).send()
+        return
 
     record_admin_audit_log(
         admin_id=admin_user["id"],

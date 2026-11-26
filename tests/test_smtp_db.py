@@ -29,16 +29,16 @@ def test_encryption_roundtrip():
 
 
 def test_smtp_pin_verification(tmp_path):
-    """Kiem tra xac thuc ma PIN quan tri SMTP (mac dinh 88889999 va doi PIN)."""
+    """PIN chi hoat dong sau khi duoc thiet lap."""
     db_file = str(tmp_path / "test_pin.db")
     init_db(db_file)
     
-    assert verify_smtp_admin_pin("88889999", db_path=db_file) is True
+    assert verify_smtp_admin_pin("unset-pin", db_path=db_file) is False
     assert verify_smtp_admin_pin("000000", db_path=db_file) is False
     
-    set_smtp_admin_pin("999888", db_path=db_file)
-    assert verify_smtp_admin_pin("999888", db_path=db_file) is True
-    assert verify_smtp_admin_pin("88889999", db_path=db_file) is False
+    set_smtp_admin_pin("fixture-pin-1", db_path=db_file)
+    assert verify_smtp_admin_pin("fixture-pin-1", db_path=db_file) is True
+    assert verify_smtp_admin_pin("unset-pin", db_path=db_file) is False
 
 
 def test_smtp_wipe_code_and_purge(tmp_path):
@@ -60,8 +60,8 @@ def test_smtp_wipe_code_and_purge(tmp_path):
     )
     assert has_smtp_config(db_path=db_file) is True
 
-    # 3. Kiem tra ma so xoa khan cap mac dinh (123456789)
-    assert verify_smtp_wipe_code("123456789", db_path=db_file) is True
+    # 3. Tu choi khi chua cau hinh ma xoa
+    assert verify_smtp_wipe_code("unset-wipe-code", db_path=db_file) is False
     assert verify_smtp_wipe_code("wrong_code", db_path=db_file) is False
 
     # 4. Thuc hien xoa sach (Purge)
@@ -70,9 +70,9 @@ def test_smtp_wipe_code_and_purge(tmp_path):
     assert get_smtp_config_from_db(db_path=db_file) is None
 
     # 5. Kiem tra doi ma so xoa khan cap tuy chinh
-    set_smtp_wipe_code("888999111", db_path=db_file)
-    assert verify_smtp_wipe_code("888999111", db_path=db_file) is True
-    assert verify_smtp_wipe_code("123456789", db_path=db_file) is False
+    set_smtp_wipe_code("fixture-wipe-code", db_path=db_file)
+    assert verify_smtp_wipe_code("fixture-wipe-code", db_path=db_file) is True
+    assert verify_smtp_wipe_code("unset-wipe-code", db_path=db_file) is False
 
 
 def test_smtp_config_encrypted_in_sqlite(tmp_path):
@@ -80,7 +80,7 @@ def test_smtp_config_encrypted_in_sqlite(tmp_path):
     db_file = str(tmp_path / "test_smtp.db")
     init_db(db_file)
     
-    raw_key = "xsmtpsib-dummy-test-key-for-unit-testing-only-1234567890abcdef"
+    raw_key = "xsmtpsib-dummy-test-key-for-unit-testing-only-unset-wipe-code0abcdef"
     save_smtp_config_to_db(
         host="smtp-relay.brevo.com",
         port=587,

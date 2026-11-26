@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import smtplib
+import ssl
 import sys
 from pathlib import Path
 
@@ -48,7 +49,7 @@ def test_smtp_connection(host: str, port: int, username: str, password: str, use
     try:
         with smtplib.SMTP(host, port, timeout=10) as server:
             if use_tls:
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
             server.login(username, password)
             return True, "Xác thực tài khoản Brevo SMTP thành công 100%!"
     except Exception as exc:
@@ -107,18 +108,13 @@ def interactive_setup_flow() -> None:
             print("Đã hủy lưu cấu hình.")
             return
 
-    # Luu cau hinh ma hoa vao CSDL
+    new_pin = getpass.getpass("Nhập mã PIN bảo vệ mới: ").strip()
+    confirm_pin = getpass.getpass("Xác nhận lại mã PIN mới: ").strip()
+    if len(new_pin) < 8 or new_pin != confirm_pin:
+        print("[LỖI] Mã PIN phải có ít nhất 8 ký tự và hai lần nhập phải khớp.")
+        return
+
     save_smtp_config_to_db(host, port, username, key, from_email, use_tls=True)
-    print("\n[THÀNH CÔNG] Đã mã hóa và lưu thông tin Brevo SMTP vào CSDL SQLite an toàn!")
-
-    # Yeu cau dat ma PIN bao ve cho cac lan sua sau
-    print("\n--- THIẾT LẬP MÃ PIN BẢO VỆ CHO CÁC LẦN CHỈNH SỬA SAU ---")
-    new_pin = getpass.getpass("Nhập mã PIN bảo vệ mới: ").strip() or "88889999"
-    confirm_pin = getpass.getpass("Xác nhận lại mã PIN mới: ").strip() or new_pin
-    if new_pin != confirm_pin:
-        print("[CẢNH BÁO] Xác nhận không khớp, hệ thống áp dụng mã PIN mặc định an toàn.")
-        new_pin = "88889999"
-
     set_smtp_admin_pin(new_pin)
     print(f"[HOÀN TẤT] Đã thiết lập mã PIN bảo vệ thành công! Từ lần sau, bạn cần nhập mã PIN này để chỉnh sửa.")
 
@@ -139,9 +135,15 @@ def main() -> None:
     parser.add_argument("--set-pin", type=str, help="Doi ma PIN bao ve moi")
 
     args = parser.parse_args()
+    if args.username and args.key and not has_smtp_config() and not args.set_pin:
+        parser.error("Cần --set-pin khi thiết lập SMTP lần đầu bằng dòng lệnh.")
+    if args.username and args.key and (args.wipe_code or args.purge) and not args.set_pin:
+        parser.error("Cần --set-pin khi tạo lại cấu hình SMTP.")
+    if args.set_pin and len(args.set_pin.strip()) < 8:
+        parser.error("Mã PIN phải có ít nhất 8 ký tự.")
 
     # Kiem tra neu nguoi dung truyen ma so xoa khan cap qua CLI
-    if args.wipe_code or args.purge:
+    if args.purge:
         input_code = args.wipe_code or args.pin
         if input_code and verify_smtp_wipe_code(input_code):
             purge_smtp_config_from_db()
@@ -163,9 +165,9 @@ def main() -> None:
         if args.username and args.key:
             from_email = args.from_email or args.username
             save_smtp_config_to_db(args.host, args.port, args.username, args.key, from_email, use_tls=True)
-            new_pin = args.set_pin or "88889999"
+            new_pin = args.set_pin
             set_smtp_admin_pin(new_pin)
-            print(f"[THÀNH CÔNG] Đã lưu cấu hình Brevo SMTP và thiết lập mã PIN bảo mật: {new_pin}")
+            print(f"[THÀNH CÔNG] Đã lưu cấu hình Brevo SMTP và thiết lập mã PIN bảo mật.")
             sys.exit(0)
 
         interactive_setup_flow()
@@ -188,6 +190,8 @@ def main() -> None:
 
     # Kiem tra xem co phai Ma so xoa khan cap khong
     if verify_smtp_wipe_code(pin):
+        if input("Xóa cấu hình SMTP hiện tại? (y/n): ").strip().lower() != "y":
+            return
         print("\n" + "*" * 65)
         print(" [XÁC NHẬN MÃ SỐ XÓA KHẨN CẤP THÀNH CÔNG!]")
         print(" Toàn bộ tài khoản SMTP cũ đã được tự động xóa hoàn toàn khỏi CSDL.")
@@ -198,9 +202,9 @@ def main() -> None:
         if args.username and args.key:
             from_email = args.from_email or args.username
             save_smtp_config_to_db(args.host, args.port, args.username, args.key, from_email, use_tls=True)
-            new_pin = args.set_pin or "88889999"
+            new_pin = args.set_pin
             set_smtp_admin_pin(new_pin)
-            print(f"[THÀNH CÔNG] Đã lưu cấu hình mới và thiết lập mã PIN bảo mật: {new_pin}")
+            print(f"[THÀNH CÔNG] Đã lưu cấu hình mới và thiết lập mã PIN bảo mật.")
             sys.exit(0)
 
         interactive_setup_flow()
@@ -259,8 +263,8 @@ def main() -> None:
                 if new_p != confirm_p:
                     print("[LỖI] Hai lần nhập mã PIN không khớp nhau.")
                     continue
-                if len(new_p) < 4:
-                    print("[LỖI] Mã PIN phải có ít nhất 4 ký tự.")
+                if len(new_p) < 8:
+                    print("[LỖI] Mã PIN phải có ít nhất 8 ký tự.")
                     continue
                 set_smtp_admin_pin(new_p)
                 print("[THÀNH CÔNG] Đã đổi mã PIN bảo vệ thành công!")
@@ -268,13 +272,13 @@ def main() -> None:
                 print(f"[LỖI] Không thể đổi mã PIN: {e}")
         elif choice == "4":
             try:
-                new_w = getpass.getpass("Nhập Mã số xóa khẩn cấp mới (mặc định 123456789): ").strip()
+                new_w = getpass.getpass("Nhập Mã số xóa khẩn cấp mới: ").strip()
                 confirm_w = getpass.getpass("Xác nhận lại Mã số xóa khẩn cấp mới: ").strip()
                 if new_w != confirm_w:
                     print("[LỖI] Hai lần nhập mã không khớp nhau.")
                     continue
-                if len(new_w) < 6:
-                    print("[LỖI] Mã số xóa khẩn cấp phải có ít nhất 6 ký tự.")
+                if len(new_w) < 8:
+                    print("[LỖI] Mã số xóa khẩn cấp phải có ít nhất 8 ký tự.")
                     continue
                 set_smtp_wipe_code(new_w)
                 print("[THÀNH CÔNG] Đã cập nhật Mã số xóa khẩn cấp mới thành công!")
@@ -291,4 +295,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
