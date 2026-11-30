@@ -164,41 +164,9 @@
         adminBtn.innerHTML = `<span>🛡️</span> <span>Quản trị</span>`;
         adminBtn.title = "Mở Bảng điều khiển Quản trị viên";
 
-        adminBtn.addEventListener("click", async function (e) {
+        adminBtn.addEventListener("click", function (e) {
             e.preventDefault();
-            adminBtn.disabled = true;
-            try {
-                // Lấy bridge token phiên an toàn
-                let bridgeToken = "";
-                try {
-                    const res = await fetch("/admin/bridge-token");
-                    if (res.ok) {
-                        const data = await res.json();
-                        bridgeToken = data.token;
-                    }
-                } catch (err) {}
-
-                if (!bridgeToken) {
-                    try {
-                        const res2 = await fetch("http://127.0.0.1:8000/admin/bridge-token");
-                        if (res2.ok) {
-                            const data2 = await res2.json();
-                            bridgeToken = data2.token;
-                        }
-                    } catch (err2) {}
-                }
-
-                if (bridgeToken) {
-                    window.open("/public/admin.html#token=" + bridgeToken, "_blank");
-                } else {
-                    window.open("/public/admin.html", "_blank");
-                }
-            } catch (err) {
-                console.error("Lỗi mở Bảng điều khiển Admin:", err);
-                window.open("/public/admin.html", "_blank");
-            } finally {
-                adminBtn.disabled = false;
-            }
+            window.open("/public/admin.html", "_blank", "noopener");
         });
 
         if (themeToggle) {

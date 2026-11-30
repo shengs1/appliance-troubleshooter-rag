@@ -93,6 +93,18 @@ class SQLiteDataLayer(BaseDataLayer):
             return None
 
         db_messages = get_conversation_messages(thread_id, db_path=self.db_path)
+        with get_db_connection(self.db_path) as conn:
+            feedback_by_message = {
+                row["forId"]: dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT f.id, f.message_id AS forId, f.value, f.comment
+                    FROM message_feedback f JOIN messages m ON m.id = f.message_id
+                    WHERE m.conversation_id = ?
+                    """,
+                    (thread_id,),
+                )
+            }
         user = get_user_by_id(conv["user_id"], db_path=self.db_path)
         user_ident = user["username"] if user else conv["user_id"]
 
@@ -116,6 +128,7 @@ class SQLiteDataLayer(BaseDataLayer):
                     end=msg.get("created_at"),
                     metadata={},
                     streaming=False,
+                    feedback=feedback_by_message.get(msg["id"]),
                 )
             )
 
@@ -208,18 +221,24 @@ class SQLiteDataLayer(BaseDataLayer):
                 pageInfo=PageInfo(hasNextPage=False, startCursor=None, endCursor=None),
             )
 
-        limit = pagination.first if pagination and pagination.first else 40
-
+        limit = max(1, min(pagination.first, 100))
+        after_id = pagination.cursor
+        search = (filters.search or "").strip()
         with get_db_connection(self.db_path) as conn:
-            cursor = conn.cursor()
-            query = """
+            rows = conn.execute(
+                """
                 SELECT id, user_id, title, created_at, updated_at
                 FROM conversations
                 WHERE user_id = ?
-                ORDER BY updated_at DESC
+                  AND instr(lower(title), lower(?)) > 0
+                  AND (? IS NULL OR (updated_at, id) < (
+                      SELECT updated_at, id FROM conversations WHERE id = ? AND user_id = ?
+                  ))
+                ORDER BY updated_at DESC, id DESC
                 LIMIT ?;
-            """
-            rows = cursor.execute(query, (target_user_id, limit + 1)).fetchall()
+                """,
+                (target_user_id, search, after_id, after_id, target_user_id, limit + 1),
+            ).fetchall()
 
         has_next = len(rows) > limit
         selected_rows = rows[:limit]
@@ -331,11 +350,13 @@ class SQLiteDataLayer(BaseDataLayer):
                     tuple(params),
                 )
 
-            # Luu message vao bang messages (tranh trung lap bang INSERT OR IGNORE / REPLACE)
+            # Cap nhat dong cu de giu lai danh gia gan voi tin nhan.
             conn.execute(
                 """
-                INSERT OR REPLACE INTO messages (id, conversation_id, role, content, created_at)
-                VALUES (?, ?, ?, ?, ?);
+                INSERT INTO messages (id, conversation_id, role, content, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET content = excluded.content
+                WHERE messages.conversation_id = excluded.conversation_id;
                 """,
                 (step_id, thread_id, role, content, now_str),
             )
@@ -359,13 +380,35 @@ class SQLiteDataLayer(BaseDataLayer):
             conn.execute("DELETE FROM messages WHERE id = ?;", (step_id,))
             conn.commit()
 
-    # Cac stub methods phu thuoc tinh nang Chainlit
-    async def delete_feedback(self, feedback_id: str) -> bool:
-        return True
+    async def delete_feedback(self, feedback_id: str, user_id: str | None = None) -> bool:
+        with get_db_connection(self.db_path) as conn:
+            deleted = conn.execute(
+                """
+                DELETE FROM message_feedback WHERE id = ? AND message_id IN (
+                    SELECT m.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                    WHERE c.user_id = ?
+                )
+                """,
+                (feedback_id, user_id),
+            )
+            return deleted.rowcount > 0
 
-    async def upsert_feedback(self, feedback: Feedback) -> str:
-        return feedback.id or str(uuid.uuid4())
+    async def upsert_feedback(self, feedback: Feedback, user_id: str | None = None) -> str | None:
+        with get_db_connection(self.db_path) as conn:
+            row = conn.execute(
+                """
+                INSERT INTO message_feedback (message_id, id, value, comment)
+                SELECT m.id, ?, ?, ?
+                FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                WHERE m.id = ? AND m.role = 'assistant' AND c.user_id = ?
+                ON CONFLICT(message_id) DO UPDATE SET value = excluded.value, comment = excluded.comment
+                RETURNING id
+                """,
+                (str(uuid.uuid4()), feedback.value, feedback.comment, feedback.forId, user_id),
+            ).fetchone()
+            return row["id"] if row else None
 
+    # Cac stub cho tinh nang Chainlit khong bat trong du an.
     async def create_element(self, element: Any):
         pass
 

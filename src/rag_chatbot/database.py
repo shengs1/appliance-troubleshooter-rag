@@ -127,6 +127,17 @@ def init_db(db_path: str | None = None) -> None:
             """
         )
 
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS message_feedback (
+                message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                id TEXT NOT NULL UNIQUE,
+                value INTEGER NOT NULL CHECK (value IN (0, 1)),
+                comment TEXT
+            );
+            """
+        )
+
         # 5. Bang password_reset_tokens (luu token khoi phuc mat khau da hash SHA-256)
         cursor.execute(
             """

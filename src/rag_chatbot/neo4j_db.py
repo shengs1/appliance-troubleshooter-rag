@@ -374,6 +374,9 @@ def verify_record_q0358(driver: Any = None) -> dict[str, Any] | None:
 
 
 if __name__ == "__main__":
+    import sys
+
+    sys.stdout.reconfigure(encoding="utf-8")
     print("1. Bat dau nap du lieu thuc te tu dataset.xlsx vao Neo4j...")
     ingest_stats = ingest_neo4j_from_excel()
     print("-> Ket qua nap cac thanh phan:", ingest_stats)

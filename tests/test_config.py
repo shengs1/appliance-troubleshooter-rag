@@ -10,8 +10,8 @@ from rag_chatbot.config import Settings, get_settings
 
 def test_default_settings(monkeypatch):
     """Kiem tra cac gia tri mac dinh cua Settings."""
-    monkeypatch.delenv("APP_ENV", raising=False)
-    monkeypatch.delenv("NEO4J_URI", raising=False)
+    for field in Settings.model_fields:
+        monkeypatch.delenv(field.upper(), raising=False)
     settings = Settings(_env_file=None)
 
     assert settings.app_name == "appliance-troubleshooter-rag"
@@ -23,6 +23,8 @@ def test_default_settings(monkeypatch):
     assert settings.embedding_model_name == "BAAI/bge-m3"
     assert settings.llm_model_name == "qwen2.5:7b"
     assert settings.scope_distance_threshold == 0.40
+    assert settings.api_port == 8000
+    assert settings.chainlit_port == 8001
 
 
 def test_custom_environment_settings(monkeypatch):

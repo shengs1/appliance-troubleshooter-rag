@@ -29,7 +29,7 @@ for _noisy_logger in [
 
 from dotenv import load_dotenv
 from secrets import token_urlsafe
-from rag_chatbot.config import get_settings
+from rag_chatbot.config import browser_service_urls, get_settings
 
 load_dotenv()
 settings = get_settings()
@@ -41,7 +41,9 @@ elif len(settings.chainlit_auth_secret) < 32:
     raise RuntimeError("CHAINLIT_AUTH_SECRET phải có ít nhất 32 ký tự.")
 
 import chainlit as cl
+from chainlit.types import DeleteFeedbackRequest, UpdateFeedbackRequest
 from chainlit.user import User
+from fastapi import HTTPException
 
 from rag_chatbot.auth import authenticate_user, create_user_session, request_password_reset
 from rag_chatbot.chainlit_data_layer import SQLiteDataLayer
@@ -58,7 +60,7 @@ from rag_chatbot.database import (
     update_user_status,
 )
 from rag_chatbot.rag import generate_rag_answer, has_verified_answer
-from rag_chatbot.retrieval import analyze_source_authority, extract_matching_sources
+from rag_chatbot.retrieval import extract_matching_sources
 
 # Patch Chainlit's avatar endpoint to support Vietnamese author names safely
 import chainlit.server as cl_server
@@ -133,12 +135,36 @@ async def cl_admin_bridge_token(current_user: cl_server.UserParam):
     raw_token, _ = create_user_session(user_id=admin_user["id"])
     return {"token": raw_token}
 
-# Dua route /admin/bridge-token len dau danh sach router de khong bi wildcard /{full_path:path} che khuat
-for _idx, _rt in enumerate(cl_server.router.routes):
-    if getattr(_rt, "path", "") == "/admin/bridge-token":
-        _popped = cl_server.router.routes.pop(_idx)
-        cl_server.router.routes.insert(0, _popped)
-        break
+
+@cl_server.router.put("/feedback")
+async def save_message_feedback(update: UpdateFeedbackRequest, current_user: cl_server.UserParam):
+    account = get_active_chainlit_user(current_user)
+    if not account:
+        raise HTTPException(status_code=401, detail="Phiên đăng nhập không còn hiệu lực.")
+    feedback_id = await setup_data_layer().upsert_feedback(update.feedback, user_id=account["id"])
+    if not feedback_id:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tin nhắn.")
+    return {"success": True, "feedbackId": feedback_id}
+
+
+@cl_server.router.delete("/feedback")
+async def remove_message_feedback(payload: DeleteFeedbackRequest, current_user: cl_server.UserParam):
+    account = get_active_chainlit_user(current_user)
+    if not account:
+        raise HTTPException(status_code=401, detail="Phiên đăng nhập không còn hiệu lực.")
+    if not await setup_data_layer().delete_feedback(payload.feedbackId, user_id=account["id"]):
+        raise HTTPException(status_code=404, detail="Không tìm thấy đánh giá.")
+    return {"success": True}
+
+
+# Dua cac route rieng len truoc wildcard cua Chainlit.
+cl_server.router.get("/service-urls.js", include_in_schema=False)(browser_service_urls)
+for _route in list(cl_server.router.routes):
+    if getattr(_route, "endpoint", None) in (
+        cl_admin_bridge_token, save_message_feedback, remove_message_feedback, browser_service_urls
+    ):
+        cl_server.router.routes.remove(_route)
+        cl_server.router.routes.insert(0, _route)
 
 
 
@@ -404,16 +430,11 @@ async def on_message(message: cl.Message):
     raw_answer = rag_result.get("answer", "")
     retrieved_docs = rag_result.get("retrieved_documents", [])
 
-    # Trich xuat nguon tham khao phu hop va phan tich tinh chinh hang
+    # Chi hien thi lien ket tu tai lieu phu hop voi cau tra loi da kiem dinh.
     matching_sources = extract_matching_sources(retrieved_docs, user_query) if has_verified_answer(rag_result) else []
     source_section = ""
     if matching_sources:
-        source_lines = []
-        for url in matching_sources:
-            auth = analyze_source_authority(url)
-            badge_text = f" *({auth['badge']})*"
-            source_lines.append(f"- [{url}]({url}){badge_text}")
-        source_links = "\n".join(source_lines)
+        source_links = "\n".join(f"- [{url}]({url})" for url in matching_sources)
         source_section = f"\n\n---\n**📚 Nguồn tham khảo đối chiếu:**\n{source_links}"
 
     # Canh bao an toan dien & Phan biet thao tac Nguoi dung va Ky thuat vien

@@ -15,6 +15,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from rag_chatbot.chat_service import chat_fn
+from rag_chatbot.config import get_settings
 from rag_chatbot.main import app
 from rag_chatbot.retrieval import extract_matching_sources
 
@@ -170,7 +171,7 @@ def test_custom_assets_and_admin_header_button_present():
 
     js_code = js_path.read_text(encoding="utf-8")
     assert "dhv-admin-header-btn" in js_code
-    assert "/admin/bridge-token" in js_code
+    assert "/public/admin.html" in js_code
     assert "Nhập câu hỏi của bạn..." in js_code
 
     css_code = css_path.read_text(encoding="utf-8")
@@ -182,35 +183,48 @@ def test_fastapi_browser_redirects_and_navigation_links():
     """Kiem tra co che chuyen huong tu dong cua FastAPI va cac lien ket dang nhap tro toi port 8001."""
     import pathlib
 
+    frontend = get_settings().frontend_base_url.rstrip("/")
     # 1. Kiem tra FastAPI chuyen huong trinh duyet sang Chainlit UI
     res_browser = client.get("/", headers={"Accept": "text/html,application/xhtml+xml"}, follow_redirects=False)
     assert res_browser.status_code in [302, 307]
-    assert "8001" in res_browser.headers.get("location", "")
+    assert res_browser.headers.get("location") == frontend + "/"
 
     res_login = client.get("/login", follow_redirects=False)
     assert res_login.status_code in [302, 307]
-    assert "8001/login" in res_login.headers.get("location", "")
+    assert res_login.headers.get("location") == frontend + "/login"
 
     res_logout = client.get("/logout", follow_redirects=False)
     assert res_logout.status_code in [302, 307]
-    assert "8001/logout" in res_logout.headers.get("location", "")
+    assert res_logout.headers.get("location") == frontend + "/logout"
 
     # 2. Kiem tra cac trang HTML chua logic getFrontendLoginUrl/BaseUrl va link tro toi 8001
     reset_html = pathlib.Path("public/reset-password.html").read_text(encoding="utf-8")
     assert "getFrontendLoginUrl" in reset_html
-    assert "8001" in reset_html
+    assert "/service-urls.js" in reset_html
 
     forgot_html = pathlib.Path("public/forgot-password.html").read_text(encoding="utf-8")
     assert "getFrontendLoginUrl" in forgot_html
-    assert "8001" in forgot_html
+    assert "/service-urls.js" in forgot_html
 
     register_html = pathlib.Path("public/register.html").read_text(encoding="utf-8")
     assert "getFrontendLoginUrl" in register_html
-    assert "8001" in register_html
+    assert "/service-urls.js" in register_html
 
     admin_html = pathlib.Path("public/admin.html").read_text(encoding="utf-8")
-    assert "getFrontendBaseUrl" in admin_html
-    assert "8001" in admin_html
+    assert "/service-urls.js" in admin_html
+    assert "/admin/bridge-token" in admin_html
+
+
+def test_service_urls_use_the_configured_ports(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "api_port", 18000)
+    monkeypatch.setattr(settings, "chainlit_port", 18001)
+
+    response = client.get("/service-urls.js")
+
+    assert response.headers["content-type"].startswith("text/javascript")
+    assert "const API_BASE = serviceUrl(18000);" in response.text
+    assert "const CHAT_BASE = serviceUrl(18001);" in response.text
 
 
 def test_composer_capsule_and_circular_send_button_styles():

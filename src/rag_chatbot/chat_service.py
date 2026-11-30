@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 from rag_chatbot.rag import generate_rag_answer, has_verified_answer
-from rag_chatbot.retrieval import analyze_source_authority, extract_matching_sources
+from rag_chatbot.retrieval import extract_matching_sources
 
 
 def chat_fn(
@@ -40,11 +40,8 @@ def chat_fn(
         )
 
     if sources:
-        source_lines = []
-        for s in sources:
-            auth = analyze_source_authority(s)
-            source_lines.append(f"- {s} *({auth['badge']})*")
-        answer += "\n\n**Nguồn tham khảo đối chiếu:**\n" + "\n".join(source_lines)
+        source_links = "\n".join(f"- [{url}]({url})" for url in sources)
+        answer += "\n\n**Nguồn tham khảo đối chiếu:**\n" + source_links
 
     current_history.extend(
         [

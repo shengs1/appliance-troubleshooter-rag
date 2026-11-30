@@ -504,25 +504,19 @@
         </div>
     </div>
 
+    <script src="/service-urls.js"></script>
     <script>
-        const API_BASE = `${window.location.protocol}//${window.location.hostname || "localhost"}:8000`;
         let adminToken = "";
         let currentPage = 1;
         let totalPages = 1;
         let searchTimer = null;
 
-        function getFrontendBaseUrl() {
-            const isChainlitPort = window.location.port === "8001";
-            return isChainlitPort ? "" : `${window.location.protocol}//${window.location.hostname}:8001`;
-        }
-
         // Init Token & Auth Bridge
         document.addEventListener("DOMContentLoaded", async () => {
-            const fBase = getFrontendBaseUrl();
             const btn1 = document.getElementById("back-to-chat-1");
             const btn2 = document.getElementById("back-to-chat-2");
-            if (btn1) btn1.href = fBase ? `${fBase}/` : "/";
-            if (btn2) btn2.href = fBase ? `${fBase}/` : "/";
+            if (btn1) btn1.href = CHAT_BASE + "/";
+            if (btn2) btn2.href = CHAT_BASE + "/";
             const hash = window.location.hash;
             if (hash && hash.includes("token=")) {
                 const match = hash.match(/token=([^&]+)/);
@@ -616,7 +610,7 @@
                 }
             } catch (err) {
                 errEl.style.display = "block";
-                errEl.innerText = "Lỗi kết nối máy chủ API (port 8000). Vui lòng đảm bảo FastAPI đang chạy.";
+                errEl.innerText = "Lỗi kết nối máy chủ API. Vui lòng đảm bảo FastAPI đang chạy.";
                 btn.disabled = false;
                 btn.innerText = "Đăng nhập Bảng điều khiển";
             }
@@ -642,7 +636,7 @@
                 }
                 return res;
             } catch (err) {
-                showToast("Lỗi kết nối máy chủ API Backend (port 8000)", "error");
+                showToast("Lỗi kết nối máy chủ API Backend", "error");
                 return null;
             }
         }
@@ -706,16 +700,16 @@
                         <td>${createdDate}</td>
                         <td>
                             <div class="actions-cell">
-                                <button onclick="toggleUserStatus('${u.id}', '${escapeHtml(u.username)}', '${isActive ? "locked" : "active"}')" class="btn btn-sm ${isActive ? "btn-danger" : "btn-success"}">
+                                <button data-action="status" class="btn btn-sm ${isActive ? "btn-danger" : "btn-success"}">
                                     ${isActive ? "🔒 Khóa" : "🔓 Mở khóa"}
                                 </button>
-                                <button onclick="toggleUserRole('${u.id}', '${escapeHtml(u.username)}', '${isAdmin ? "user" : "admin"}')" class="btn btn-sm">
+                                <button data-action="role" class="btn btn-sm">
                                     ${isAdmin ? "Hạ quyền User" : "Nâng quyền Admin"}
                                 </button>
-                                <button onclick="triggerReset('${u.id}', '${escapeHtml(u.username)}')" class="btn btn-sm btn-primary">
+                                <button data-action="reset" class="btn btn-sm btn-primary">
                                     🔑 Gửi Reset Pass
                                 </button>
-                                <button onclick="confirmDeleteUser('${u.id}', '${escapeHtml(u.username)}', '${escapeHtml(u.email || "")}', '${u.role}')" class="btn btn-sm" style="background: #dc2626; color: #ffffff;" title="Xóa tài khoản vĩnh viễn">
+                                <button data-action="delete" class="btn btn-sm" style="background: #dc2626; color: #ffffff;" title="Xóa tài khoản vĩnh viễn">
                                     🗑️ Xóa
                                 </button>
                             </div>
@@ -723,6 +717,17 @@
                     </tr>
                 `;
             }).join("");
+
+            tbody.querySelectorAll("tr").forEach((row, index) => {
+                const user = users[index];
+                row.querySelector('[data-action="status"]').onclick = () =>
+                    toggleUserStatus(user.id, user.username, user.status === "active" ? "locked" : "active");
+                row.querySelector('[data-action="role"]').onclick = () =>
+                    toggleUserRole(user.id, user.username, user.role === "admin" ? "user" : "admin");
+                row.querySelector('[data-action="reset"]').onclick = () => triggerReset(user.id, user.username);
+                row.querySelector('[data-action="delete"]').onclick = () =>
+                    confirmDeleteUser(user.id, user.username, user.email || "", user.role);
+            });
         }
 
         async function toggleUserStatus(userId, username, newStatus) {
@@ -753,6 +758,7 @@
             if (res && res.ok) {
                 showToast(`Đã cập nhật vai trò ${username} thành ${newRole}!`, "success");
                 loadUsers();
+                loadAuditLogs();
             } else if (res) {
                 const err = await res.json();
                 showToast(err.detail || "Thao tác thất bại", "error");
@@ -897,6 +903,7 @@
                 try {
                     await fetch(API_BASE + "/auth/logout", {
                         method: "POST",
+                        credentials: "include",
                         headers: {
                             "Authorization": "Bearer " + token,
                             "Content-Type": "application/json"
@@ -908,9 +915,11 @@
             }
             sessionStorage.removeItem("admin_token");
             adminToken = "";
-            // Chuyen huong toi /logout de xoa session Chainlit va quay ve trang dang nhap
-            const fBase = getFrontendBaseUrl();
-            window.location.href = fBase ? `${fBase}/logout` : "/logout";
+            try {
+                await fetch(CHAT_BASE + "/logout", { method: "POST", credentials: "include" });
+            } finally {
+                window.location.href = CHAT_BASE + "/login";
+            }
         }
 
         function showToast(msg, type = "success") {

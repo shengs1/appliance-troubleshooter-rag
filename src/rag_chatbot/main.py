@@ -20,6 +20,7 @@ Nhiem vu:
 from __future__ import annotations
 
 from typing import Any, Optional
+from urllib.parse import urlsplit
 import logging
 import os
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
@@ -40,6 +41,7 @@ from rag_chatbot.auth import (
     reset_password_with_token,
     revoke_session,
 )
+from rag_chatbot.config import browser_service_urls, get_settings
 from rag_chatbot.database import (
     delete_user_permanently,
     get_admin_audit_logs,
@@ -72,14 +74,22 @@ app = FastAPI(
 
 logger = logging.getLogger(__name__)
 
-# Cau hinh CORS cho phep Chainlit UI (port 8001) goi REST API an toan
+settings = get_settings()
+frontend_url = urlsplit(settings.frontend_base_url)
+allowed_origins = [
+    f"http://localhost:{settings.chainlit_port}",
+    f"http://127.0.0.1:{settings.chainlit_port}",
+    f"{frontend_url.scheme}://{frontend_url.netloc}",
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:8001", "http://127.0.0.1:8001", "http://localhost:8000", "http://127.0.0.1:8000"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.get("/service-urls.js", include_in_schema=False)(browser_service_urls)
 
 
 # Middleware bao mat HTTPS & HTTP Security Headers
@@ -401,14 +411,9 @@ def reset_password(request: ResetPasswordRequest) -> GenericMessageResponse:
 )
 def logout(req: Request, response: Response) -> dict[str, str]:
     """Dang xuat, xoa session trong CSDL va go bo cookie session_token."""
-    token = req.cookies.get(SESSION_COOKIE_NAME)
-    if not token:
-        # Kiem tra header Authorization neu co
-        auth_hdr = req.headers.get("Authorization")
-        if auth_hdr and auth_hdr.startswith("Bearer "):
-            token = auth_hdr.split("Bearer ", 1)[1].strip()
-
-    if token:
+    auth_hdr = req.headers.get("Authorization", "")
+    header_token = auth_hdr.removeprefix("Bearer ").strip() if auth_hdr.startswith("Bearer ") else None
+    for token in {req.cookies.get(SESSION_COOKIE_NAME), header_token} - {None, ""}:
         revoke_session(token)
 
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")

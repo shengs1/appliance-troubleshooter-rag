@@ -7,6 +7,7 @@ Su dung pydantic-settings de:
 """
 
 from functools import lru_cache
+from fastapi import Response
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -67,6 +68,7 @@ class Settings(BaseSettings):
     # Cau hinh Chainlit UI
     chainlit_auth_secret: str = ""
     chainlit_port: int = 8001
+    api_port: int = 8000
 
     # Cau hinh Pydantic Settings
     model_config = SettingsConfigDict(
@@ -80,3 +82,18 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Tra ve doi tuong Settings (duoc cache lai de tranh doc file lap di lap lai)."""
     return Settings()
+
+
+def browser_service_urls() -> Response:
+    """Cong khai hai cong dich vu de cac trang HTML goi dung may chu."""
+    settings = get_settings()
+    script = (
+        "const serviceUrl = (port) => {"
+        "const url = new URL(window.location.origin);"
+        "url.port = port;"
+        "return url.origin;"
+        "};\n"
+        f"const API_BASE = serviceUrl({settings.api_port});\n"
+        f"const CHAT_BASE = serviceUrl({settings.chainlit_port});\n"
+    )
+    return Response(script, media_type="text/javascript", headers={"Cache-Control": "no-store"})

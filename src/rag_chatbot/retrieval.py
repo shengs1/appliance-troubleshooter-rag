@@ -647,23 +647,6 @@ def get_source_hostname(url: str) -> str:
         return ""
 
 
-def analyze_source_authority(url: str) -> dict[str, Any]:
-    """Gan nhan nguon dua vao hostname, khong dua vao duong dan URL."""
-    hostname = get_source_hostname(url)
-    for domain, brand in {"samsung.com": "Samsung", "lg.com": "LG", "panasonic.com": "Panasonic"}.items():
-        if hostname == domain or hostname.endswith("." + domain):
-            label = f"Nguồn chính hãng {brand}"
-            return {
-                "is_official": True, "brand_owner": brand, "label": label,
-                "badge": f"✅ {label} (Official Support)", "domain": hostname,
-            }
-    label = f"Nguồn kỹ thuật tổng hợp ({hostname})" if hostname else "Nguồn chưa xác minh"
-    return {
-        "is_official": False, "brand_owner": "", "label": label,
-        "badge": f"ℹ️ {label}", "domain": hostname,
-    }
-
-
 def retrieve_hybrid_context(query: str, k: int = 5) -> list[dict]:
     """Ham thuc hien truy van ket hop Vector va Graph cho cau hoi (alias cho search_hybrid)."""
     return search_hybrid(question=query, k=k)

@@ -92,6 +92,7 @@ flowchart TD
 - Nhận diện thương hiệu chính thức với logo DHV và tên hệ thống: **`Trợ Lý Sự Cố Thiết Bị Điện Gia Dụng`**.
 - Tích hợp các câu hỏi mẫu gợi ý ban đầu (Prompt Starters) giúp người dùng nhanh chóng làm quen và tra cứu sự cố thường gặp.
 - Hộp thoại nhập liệu (Composer) hỗ trợ tiếng Việt tự nhiên và tối ưu trải nghiệm tương tác với hệ thống.
+- Lịch sử hỗ trợ tìm theo tiêu đề, mở trang tiếp theo, đổi tên và xóa. Đánh giá câu trả lời được lưu trong SQLite và hiển thị khi mở lại hội thoại.
 
 ### 2. Xác thực tài khoản, Bảo mật CSDL & Khôi phục mật khẩu qua Email (Brevo SMTP)
 - Hỗ trợ **Đăng ký**, **Đăng nhập** linh hoạt bằng cả `username` hoặc `email`.
@@ -200,6 +201,7 @@ File database nằm tại đường dẫn: `data/chat_history.db`.
    - `users`: Toàn bộ tài khoản, email, mật khẩu đã băm (`password_hash`), vai trò (`role = 'admin'` hoặc `'user'`), trạng thái (`active` hoặc `locked`).
    - `conversations`: Danh sách các cuộc trò chuyện đã tạo trên Chainlit kèm tiêu đề.
    - `messages`: Toàn bộ các tin nhắn trao đổi giữa người dùng (`role = 'user'`) và trợ lý (`role = 'assistant'`).
+   - `message_feedback`: Đánh giá hữu ích hoặc chưa hữu ích gắn với tin nhắn của trợ lý. Xóa tin nhắn sẽ xóa đánh giá tương ứng.
    - `sessions`: Danh sách các phiên đăng nhập đang hoạt động.
    - `password_reset_tokens`: Lịch sử các mã token đặt lại mật khẩu đã cấp.
    - `password_reset_rate_limits`: Lịch sử thời gian gửi yêu cầu để kiểm soát giới hạn tần suất gửi email.
@@ -272,11 +274,11 @@ RETURN b, d, i, e, q, a;
 ### 1. Chuẩn bị môi trường
 - Hệ điều hành: Windows, macOS hoặc Linux.
 - Đã cài đặt **Python 3.12** (khai báo hỗ trợ `>=3.12,<3.13` theo `pyproject.toml`) và công cụ [uv](https://github.com/astral-sh/uv).
-- Đã cài đặt và khởi chạy **Neo4j** (port 7687) và **Ollama** (với model `qwen2.5:7b`).
+- Đã cài đặt và khởi chạy **Neo4j** (cổng mặc định 7687) và **Ollama**. Chạy `ollama pull qwen2.5:7b` nếu máy chưa có mô hình.
 
 ### 2. Cài đặt thư viện dependencies
 ```powershell
-uv sync
+uv sync --locked
 ```
 
 ### 3. Cấu hình file môi trường `.env`
@@ -341,13 +343,13 @@ Nhập thông tin Brevo SMTP (Host: `smtp-relay.brevo.com`, Port: `587`, Usernam
 # Nạp dữ liệu vào Neo4j
 uv run python -m rag_chatbot.neo4j_db
 
-# Nạp dữ liệu vào ChromaDB
+# Nạp dữ liệu vào ChromaDB. Lần đầu tải BGE-M3 nếu máy chưa có.
 uv run python -m rag_chatbot.ingest
 ```
 
 ### 6. Khởi động toàn bộ hệ thống bằng 1 lệnh duy nhất
 
-Sử dụng launcher PowerShell đã tích hợp sẵn cơ chế kiểm tra cổng mạng, giải phóng cổng xung đột và khởi động đồng thời cả FastAPI và Chainlit:
+Trình khởi động PowerShell kiểm tra hai cổng trước khi chạy FastAPI và Chainlit:
 
 ```powershell
 .\scripts\run_dev.ps1
@@ -363,14 +365,14 @@ Các đường dẫn truy cập sau khi khởi động:
 
 ---
 
-Trình khởi động dừng với thông báo khi cổng 8000 hoặc 8001 đã được dùng. Khi tắt, nó chỉ dừng các tiến trình mà chính nó đã khởi chạy.
+Trình khởi động dừng với thông báo nếu cổng đang được dùng. Để chạy song song, đặt `API_PORT` và `CHAINLIT_PORT` khác trong `.env`. Cập nhật `FRONTEND_BASE_URL` theo cổng Chainlit mới để email khôi phục trỏ đúng địa chỉ. Khi tắt, launcher chỉ dừng các tiến trình mà chính nó đã khởi chạy.
 
 ## Tài khoản Quản trị viên (Admin)
 
 Để tạo tài khoản Quản trị viên có toàn quyền truy cập hệ thống, chạy lệnh tiện ích:
 
 ```powershell
-uv run python scripts/create_admin.py --username admin --email admin@example.com --password <mat_khau_quan_tri>
+uv run python scripts/create_admin.py --username admin --email admin@example.com
 ```
 
 Sau khi tạo:
@@ -382,7 +384,7 @@ Sau khi tạo:
 
 Khóa tài khoản và đổi mật khẩu thu hồi phiên API và làm hết hiệu lực phiên Chainlit. Khi xóa một tài khoản quản trị khác, giao diện yêu cầu mật khẩu hiện tại của quản trị viên đang thực hiện.
 
-Khi Ollama không sẵn sàng hoặc nội dung không vượt qua kiểm định, giao diện báo trạng thái hoặc từ chối an toàn. Liên kết nguồn hiển thị khi câu trả lời đã vượt qua kiểm định. Nhãn chính hãng dựa trên hostname đã phân tích.
+Khi Ollama không sẵn sàng hoặc nội dung không vượt qua kiểm định, giao diện báo trạng thái hoặc từ chối an toàn. Phần nguồn tham khảo chỉ hiển thị đường dẫn phù hợp khi câu trả lời đã vượt qua kiểm định.
 
 ## Kiểm thử tự động (Testing)
 

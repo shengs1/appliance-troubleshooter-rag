@@ -212,10 +212,10 @@
         </div>
     </div>
 
+    <script src="/service-urls.js"></script>
     <script>
         function getFrontendLoginUrl() {
-            const isChainlitPort = window.location.port === "8001";
-            return isChainlitPort ? "/login" : `${window.location.protocol}//${window.location.hostname}:8001/login`;
+            return CHAT_BASE + "/login";
         }
 
         window.addEventListener("DOMContentLoaded", () => {
@@ -253,7 +253,7 @@
             btn.innerText = "Đang xử lý...";
 
             try {
-                const apiUrl = `${window.location.protocol}//${window.location.hostname || "localhost"}:8000/auth/register`;
+                const apiUrl = API_BASE + "/auth/register";
                 const res = await fetch(apiUrl, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },

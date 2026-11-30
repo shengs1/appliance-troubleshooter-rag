@@ -6,8 +6,6 @@
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $env:PYTHONIOENCODING = "utf-8"
 
-$apiPort = 8000
-$chainlitPort = 8001
 $apiHost = "127.0.0.1"
 $chainlitHost = "127.0.0.1"
 
@@ -39,6 +37,13 @@ if (Test-Path .env) {
     }
 }
 
+$apiPort = if ($env:API_PORT) { [int]$env:API_PORT } else { 8000 }
+$chainlitPort = if ($env:CHAINLIT_PORT) { [int]$env:CHAINLIT_PORT } else { 8001 }
+if ($apiPort -lt 1 -or $apiPort -gt 65535 -or $chainlitPort -lt 1 -or $chainlitPort -gt 65535 -or $apiPort -eq $chainlitPort) {
+    Write-Error "API_PORT va CHAINLIT_PORT phai la hai cong khac nhau trong khoang 1-65535."
+    exit 1
+}
+
 # 2. Kiem tra cong, giu nguyen cac tien trinh dang chay.
 foreach ($port in @($apiPort, $chainlitPort)) {
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
@@ -54,7 +59,7 @@ foreach ($port in @($apiPort, $chainlitPort)) {
 
 # 3. Kiem tra va khoi tao Database
 Write-Host "`n[3/4] Khoi tao co so du lieu SQLite (neu chua ton tai)..." -ForegroundColor Yellow
-& uv run python -c "from rag_chatbot.database import init_db; init_db(); print('  -> SQLite Database da san sang.')"
+& uv run --locked python -c "from rag_chatbot.database import init_db; init_db(); print('  -> SQLite Database da san sang.')"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[LOI] Khoi tao co so du lieu that bai!" -ForegroundColor Red
     exit 1
@@ -77,8 +82,8 @@ Write-Host "====================================================================
 $prevDebug = $env:DEBUG
 $env:DEBUG = "false"
 try {
-    $fastApiProcess = Start-Process -FilePath "uv" -ArgumentList "run uvicorn rag_chatbot.main:app --host $apiHost --port $apiPort" -PassThru -NoNewWindow
-    $chainlitProcess = Start-Process -FilePath "uv" -ArgumentList "run chainlit run src/rag_chatbot/chainlit_app.py --host $chainlitHost --port $chainlitPort -h -w" -PassThru -NoNewWindow
+    $fastApiProcess = Start-Process -FilePath "uv" -ArgumentList "run --locked uvicorn rag_chatbot.main:app --host $apiHost --port $apiPort" -PassThru -NoNewWindow
+    $chainlitProcess = Start-Process -FilePath "uv" -ArgumentList "run --locked chainlit run src/rag_chatbot/chainlit_app.py --host $chainlitHost --port $chainlitPort -h" -PassThru -NoNewWindow
     $env:DEBUG = $prevDebug
     # Cho tien trinh hoat dong
     while ($true) {

@@ -1,5 +1,11 @@
 # Đánh giá hệ thống Hybrid RAG
 
+## Kiểm thử bản clone ngày 30 tháng 11 năm 2026
+
+Trên Windows, bản clone từ GitHub được cài bằng `uv sync --locked` với môi trường ảo mới. Tệp Excel trong Git tạo 1.090 tài liệu ChromaDB, 3.188 nút và 4.391 quan hệ Neo4j trong các kho thử mới. Launcher mở FastAPI và Chainlit trên hai cổng đặt trong `.env`. Khi thử với cổng đã được dùng, launcher báo lỗi và giữ các tiến trình đang chạy.
+
+Bộ pytest đạt **143/143 ca**, gồm các ca tích hợp Neo4j. Trên Chrome, các luồng thử gồm đăng ký, đăng nhập, đặt lại mật khẩu qua SMTP cục bộ, quản trị tài khoản và đăng xuất. Hỏi đáp trên FastAPI và Chainlit dùng Ollama cùng hai kho truy xuất đã nạp mới. Câu hỏi về điều hòa Samsung hiển thị đường dẫn tham khảo và cảnh báo an toàn. Lịch sử hỗ trợ tìm kiếm, phân trang, đổi tên và xóa. Đánh giá tin nhắn được lưu và đọc lại sau khi tải lại trang.
+
 ## Môi trường kiểm thử
 
 Ngày 26 tháng 11 năm 2026, lần kiểm tra dùng Neo4j Community 2026.10.2 trên loopback, dữ liệu Excel nạp vào đồ thị tạm, bản sao ChromaDB, SQLite tạm và Ollama chạy Qwen2.5:7B. Kho thử có 3.188 nút và 4.391 quan hệ, khớp số bản ghi của các sheet đồ thị. ChromaDB có 1.090 bản ghi và dùng khoảng cách cosine.

@@ -1,5 +1,6 @@
 """Checks for account, SMTP, and RAG behavior fixed during the review."""
 
+import asyncio
 import sqlite3
 from pathlib import Path
 from runpy import run_path
@@ -18,7 +19,7 @@ from rag_chatbot.database import (
 )
 from rag_chatbot.email_service import clear_dev_emails, get_latest_dev_email, send_password_reset_email
 from rag_chatbot.rag import generate_rag_answer, has_verified_answer
-from rag_chatbot.retrieval import analyze_source_authority
+from rag_chatbot.chat_service import chat_fn
 
 
 def test_chainlit_session_requires_current_account():
@@ -108,8 +109,59 @@ def test_rag_reports_unavailable_without_returning_retrieved_instructions(monkey
     assert not has_verified_answer(result)
 
 
-def test_source_label_follows_website_hostname():
-    official = analyze_source_authority("https://www.samsung.com/vn/support/")
-    assert official["is_official"] and official["brand_owner"] == "Samsung"
-    general = analyze_source_authority("https://dienmayxanh.com/support/samsung.com")
-    assert not general["is_official"] and general["domain"] == "dienmayxanh.com"
+def test_chat_shows_only_the_matching_source_link(monkeypatch):
+    from rag_chatbot import chat_service
+
+    url = "https://www.samsung.com/vn/support/"
+    result = {
+        "answer": "Kiểm tra và vệ sinh lưới lọc.",
+        "llm_status": "success",
+        "validation": {"status": "pass"},
+        "retrieved_documents": [
+            {"brand": "Samsung", "device": "Điều hòa", "source_url": "javascript:bad"},
+            {"brand": "LG", "device": "Điều hòa", "source_url": "https://www.lg.com/vn/"},
+            {"brand": "Samsung", "device": "Điều hòa", "source_url": url},
+        ],
+    }
+    monkeypatch.setattr(chat_service, "generate_rag_answer", lambda question: result)
+    history, _ = chat_fn("Máy điều hòa Samsung lỗi CF")
+    assert history[-1]["content"].split("**Nguồn tham khảo đối chiếu:**\n")[1] == f"- [{url}]({url})"
+
+
+def test_chainlit_history_search_pagination_and_feedback(tmp_path):
+    from chainlit.types import Feedback, Pagination, ThreadFilter
+    from rag_chatbot.auth import register_user
+    from rag_chatbot.chainlit_data_layer import SQLiteDataLayer
+    from rag_chatbot.database import create_conversation, init_db
+
+    db_path = str(tmp_path / "threads.db")
+    init_db(db_path)
+    owner = register_user("owner", "fixture-password", "owner@example.test", db_path=db_path)
+    other = register_user("other", "fixture-password", "other@example.test", db_path=db_path)
+    first = create_conversation(owner["id"], "Điều hòa Samsung", db_path=db_path)
+    second = create_conversation(owner["id"], "Tủ lạnh LG", db_path=db_path)
+    create_conversation(other["id"], "Điều hòa riêng", db_path=db_path)
+    layer = SQLiteDataLayer(db_path)
+
+    async def verify():
+        filters = ThreadFilter(userId=owner["id"], search="Samsung")
+        filtered = await layer.list_threads(Pagination(first=5), filters)
+        assert [item["id"] for item in filtered.data] == [first["id"]]
+        filters.search = None
+        page = await layer.list_threads(Pagination(first=1), filters)
+        assert page.pageInfo.hasNextPage
+        next_page = await layer.list_threads(Pagination(first=1, cursor=page.pageInfo.endCursor), filters)
+        assert {page.data[0]["id"], next_page.data[0]["id"]} == {first["id"], second["id"]}
+
+        step = {"id": "reply-1", "threadId": first["id"], "type": "assistant_message", "output": "Câu trả lời"}
+        await layer.create_step(step)
+        rating = Feedback(forId="reply-1", value=1)
+        assert await layer.upsert_feedback(rating, user_id=other["id"]) is None
+        feedback_id = await layer.upsert_feedback(rating, user_id=owner["id"])
+        await layer.create_step({**step, "output": "Câu trả lời cập nhật"})
+        thread = await SQLiteDataLayer(db_path).get_thread(first["id"])
+        assert thread["steps"][0]["feedback"]["id"] == feedback_id
+        assert not await layer.delete_feedback(feedback_id, user_id=other["id"])
+        assert await layer.delete_feedback(feedback_id, user_id=owner["id"])
+
+    asyncio.run(verify())
