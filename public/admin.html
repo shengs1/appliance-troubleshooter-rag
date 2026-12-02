@@ -316,12 +316,26 @@
         }
 
         .actions-cell {
-            display: flex;
-            flex-wrap: wrap;
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            grid-template-areas: "status role reset delete";
             gap: 6px;
         }
 
-        .self-label { color: var(--text-sub); font-size: 0.75rem; }
+        .actions-cell [data-action="status"] { grid-area: status; }
+        .actions-cell [data-action="role"] { grid-area: role; }
+        .actions-cell [data-action="reset"] { grid-area: reset; }
+        .actions-cell [data-action="delete"] { grid-area: delete; }
+
+        .actions-cell .btn {
+            justify-content: center;
+            min-width: 0;
+            padding-inline: 6px;
+            white-space: nowrap;
+        }
+
+        .users-table th, .users-table td { padding-inline: 10px; }
+        .self-label { display: block; margin-bottom: 4px; color: var(--text-sub); font-size: 0.75rem; }
         .audit-detail { white-space: pre-wrap; }
         .dialog {
             box-sizing: border-box;
@@ -353,7 +367,7 @@
         .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
         .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-        @media (max-width: 780px) {
+        @media (max-width: 1000px) {
             header { position: static; flex-wrap: wrap; gap: 10px; padding: 12px; }
             .main-wrapper { padding: 12px; }
             .card { padding: 14px; }
@@ -381,6 +395,13 @@
                 content: attr(data-label);
             }
             .responsive-table .wide-cell, .responsive-table td[colspan] { grid-column: 1 / -1; }
+        }
+
+        @media (max-width: 520px) {
+            .actions-cell {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                grid-template-areas: "status role" "reset delete";
+            }
         }
 
         /* Pagination */
@@ -502,10 +523,10 @@
                 </div>
 
                 <div>
-                    <table class="responsive-table">
+                    <table class="responsive-table users-table">
                         <colgroup>
-                            <col style="width:29%"><col style="width:12%"><col style="width:11%">
-                            <col style="width:12%"><col style="width:36%">
+                            <col style="width:21%"><col style="width:12%"><col style="width:11%">
+                            <col style="width:11%"><col style="width:45%">
                         </colgroup>
                         <thead>
                             <tr>
@@ -762,10 +783,11 @@
             return currentUser && currentUser.id !== user.id && roleRank[currentUser.role] > roleRank[user.role];
         }
 
-        function makeButton(label, style, callback) {
+        function makeButton(action, label, style, callback) {
             const button = document.createElement("button");
             button.type = "button";
             button.className = `btn btn-sm ${style}`.trim();
+            button.dataset.action = action;
             button.textContent = label;
             if (callback) button.addEventListener("click", callback);
             else button.disabled = true;
@@ -823,9 +845,9 @@
                         const disabledActions = document.createElement("div");
                         disabledActions.className = "actions-cell";
                         disabledActions.append(
-                            makeButton("Khóa", "btn-lock"),
-                            makeButton("Hạ quyền", ""),
-                            makeButton("Xóa tài khoản", "btn-danger"),
+                            makeButton("status", "Khóa", "btn-lock"),
+                            makeButton("role", "Hạ quyền", ""),
+                            makeButton("delete", "Xóa tài khoản", "btn-danger"),
                         );
                         actions.append(disabledActions);
                     }
@@ -834,16 +856,19 @@
                 const buttons = document.createElement("div");
                 buttons.className = "actions-cell";
                 buttons.append(
-                    makeButton(user.status === "active" ? "Khóa" : "Mở khóa",
+                    makeButton("status", user.status === "active" ? "Khóa" : "Mở khóa",
                         user.status === "active" ? "btn-lock" : "btn-success", () => openAction(user, "status")),
                 );
                 if (currentUser.role === "super_admin") {
-                    buttons.append(makeButton(user.role === "user" ? "Nâng quyền" : "Hạ quyền", "", () => openAction(user, "role")));
+                    buttons.append(makeButton("role", user.role === "user" ? "Nâng quyền" : "Hạ quyền", "", () => openAction(user, "role")));
                 }
                 if (user.email && user.status === "active") {
-                    buttons.append(makeButton("Gửi email đặt lại mật khẩu", "btn-primary", () => openAction(user, "reset")));
+                    const resetButton = makeButton("reset", "Gửi email", "btn-primary", () => openAction(user, "reset"));
+                    resetButton.title = "Gửi email đặt lại mật khẩu";
+                    resetButton.setAttribute("aria-label", resetButton.title);
+                    buttons.append(resetButton);
                 }
-                buttons.append(makeButton("Xóa tài khoản", "btn-danger", () => openAction(user, "delete")));
+                buttons.append(makeButton("delete", "Xóa tài khoản", "btn-danger", () => openAction(user, "delete")));
                 actions.append(buttons);
             }
         }
