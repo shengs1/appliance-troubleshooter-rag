@@ -333,10 +333,16 @@ Chỉ cần làm phần này khi máy nhận muốn dùng chung SMTP với máy 
 
 **Trên máy gửi**
 
-Chạy lệnh sau trong thư mục gốc của dự án để tạo file mẫu. Mặc định, script đọc cấu hình từ `data/chat_history.db` và xuất ra `data/chat_history_smtp_template.db`. Nếu file mẫu đã tồn tại, thêm `--output data/smtp.db` hoặc chọn một tên mới chưa được dùng.
+Chạy lệnh sau trong thư mục gốc của dự án để tạo file mẫu. Script đọc cơ sở dữ liệu theo `SQLITE_DB_PATH`, mặc định là `data/chat_history.db`. Script kiểm tra cấu hình nguồn và mã hóa lại bằng `DB_ENCRYPTION_KEY` đang dùng trước khi xuất ra `data/chat_history_smtp_template.db`.
 
 ```powershell
 uv run python scripts/export_clean_smtp_db.py
+```
+
+Nếu file mặc định đã tồn tại, dùng `--output` với tên mới. Khi đổi khóa mã hóa, xuất lại một file mẫu và gửi file vừa tạo.
+
+```powershell
+uv run python scripts/export_clean_smtp_db.py --output data/smtp-moi.db
 ```
 
 Gửi đúng hai thứ cho người được phép dùng SMTP của bạn.
@@ -354,7 +360,7 @@ Gửi đúng hai thứ cho người được phép dùng SMTP của bạn.
    uv run python scripts/import_smtp_config.py
    ```
 
-   Nếu file mẫu tên `smtp.db`, dùng `--source` để chỉ đường dẫn. Nếu `SQLITE_DB_PATH` trỏ sang file khác, dùng `--target` để chỉ đúng cơ sở dữ liệu của máy nhận. Lệnh sau minh họa trường hợp đổi cả hai đường dẫn.
+   Nếu file mẫu có tên hoặc đường dẫn khác, dùng `--source` để chỉ đúng file vừa nhận. Nếu `SQLITE_DB_PATH` trỏ sang file khác, dùng `--target` để chỉ đúng cơ sở dữ liệu của máy nhận. Lệnh sau minh họa trường hợp đổi cả hai đường dẫn.
 
    ```powershell
    uv run python scripts/import_smtp_config.py --source "data/smtp.db" --target "D:\duong-dan\chat_history.db"

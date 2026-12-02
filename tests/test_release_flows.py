@@ -82,6 +82,40 @@ def test_smtp_export_preserves_accounts_and_rejects_existing_file(tmp_path):
     assert get_user_by_id(target_user["id"], str(target))["username"] == "target_user"
 
 
+def test_smtp_template_uses_current_key_even_if_source_used_legacy_key(tmp_path, monkeypatch):
+    from base64 import urlsafe_b64encode
+    from hashlib import sha256
+
+    from cryptography.fernet import Fernet
+    from rag_chatbot.database import get_smtp_config_from_db
+
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    export = run_path(str(scripts / "export_clean_smtp_db.py"))["export_clean_smtp_db"]
+    import_config = run_path(str(scripts / "import_smtp_config.py"))["import_smtp_config"]
+    source, template, target, invalid = (tmp_path / f"{name}.db" for name in ("source", "template", "target", "invalid"))
+    settings = get_settings()
+    monkeypatch.setattr(settings, "sqlite_db_path", str(source))
+    legacy_secret = "test-legacy-session-secret"
+    legacy_key = urlsafe_b64encode(sha256(legacy_secret.encode() + b"rag_chatbot_smtp_encrypted_v1").digest())
+    legacy_ciphertext = Fernet(legacy_key).encrypt(b'{"host":"smtp.example.test"}').decode()
+    init_db()
+    with sqlite3.connect(source) as conn:
+        conn.execute("INSERT INTO system_settings VALUES ('smtp_config', ?, '2026-01-01')", (legacy_ciphertext,))
+
+    with pytest.raises(ValueError, match="không giải mã"):
+        export(output_db_path=str(invalid))
+    assert not invalid.exists()
+
+    monkeypatch.setattr(settings, "session_secret_key", legacy_secret)
+    export(output_db_path=str(template))
+    monkeypatch.setattr(settings, "session_secret_key", "")
+    import_config(str(template), str(target))
+    assert get_smtp_config_from_db(str(target)) == {"host": "smtp.example.test"}
+
+    with sqlite3.connect(source) as conn:
+        assert conn.execute("SELECT value FROM system_settings WHERE key = 'smtp_config'").fetchone()[0] == legacy_ciphertext
+
+
 def test_smtp_real_mode_keeps_recovery_material_out_of_dev_capture(monkeypatch):
     clear_dev_emails()
     settings = get_settings()

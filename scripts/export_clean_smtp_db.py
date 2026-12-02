@@ -3,7 +3,7 @@
 Muc dich:
 - Tao ra mot file CSDL SQLite sach (mac dinh: data/chat_history_smtp_template.db).
 - Khoi tao day du cau truc tat ca cac bang (users, sessions, conversations, messages, v.v.).
-- Sao chep nguyen ven cau hinh Brevo SMTP da ma hoa (AES Fernet) tu CSDL hien tai.
+- Doc cau hinh SMTP va ma hoa lai bang DB_ENCRYPTION_KEY hien tai.
 - Khong kem tai khoan nguoi dung, lich su chat, token hay audit log (dam bao an toan thong tin).
 - CSDL mau phuc vu khoi tao moi truong moi hoac nạp vao may khac qua script import_smtp_config.py.
 """
@@ -11,7 +11,8 @@ Muc dich:
 from __future__ import annotations
 
 import argparse
-import os
+from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -19,33 +20,46 @@ import sys
 # Dam bao import duoc rag_chatbot tu thu muc src
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from rag_chatbot.database import init_db
+from rag_chatbot.database import decrypt_setting_value, encrypt_setting_value, get_db_path, init_db
 
 
 def export_clean_smtp_db(
-    source_db_path: str = "data/chat_history.db",
+    source_db_path: str | None = None,
     output_db_path: str = "data/chat_history_smtp_template.db",
 ) -> None:
-    source_path = Path(source_db_path)
+    source_path = Path(get_db_path(source_db_path)).resolve()
     output_path = Path(output_db_path)
     if source_path.resolve() == output_path.resolve():
         raise ValueError("Tệp nguồn và tệp đích phải khác nhau.")
 
     if not source_path.exists():
-        print(f"[LOI] Khong tim thay CSDL goc tai: {source_path}")
-        return
+        raise ValueError(f"Không tìm thấy cơ sở dữ liệu SMTP tại {source_path}.")
 
     # 1. Doc cac ban ghi cau hinh tu system_settings cua CSDL goc
-    src_conn = sqlite3.connect(source_path)
-    src_conn.row_factory = sqlite3.Row
-    settings = src_conn.execute(
-        "SELECT key, value, updated_at FROM system_settings WHERE key IN ('smtp_config', 'smtp_admin_pin', 'smtp_wipe_code');"
-    ).fetchall()
-    src_conn.close()
+    with closing(sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True)) as src_conn:
+        settings = src_conn.execute(
+            "SELECT key, value, updated_at FROM system_settings WHERE key IN ('smtp_config', 'smtp_admin_pin', 'smtp_wipe_code');"
+        ).fetchall()
 
-    if not settings:
-        print("[CANH BAO] CSDL goc chua co cau hinh SMTP trong bang system_settings.")
-        return
+    encrypted = next((value for key, value, _ in settings if key == "smtp_config"), "")
+    if not encrypted:
+        raise ValueError("Cơ sở dữ liệu nguồn chưa có cấu hình SMTP.")
+
+    clear_config = decrypt_setting_value(encrypted)
+    if not clear_config:
+        raise ValueError("Khóa hiện tại không giải mã được cấu hình SMTP nguồn. Chưa tạo tệp mẫu.")
+    try:
+        config = json.loads(clear_config)
+    except json.JSONDecodeError:
+        raise ValueError("Dữ liệu cấu hình SMTP nguồn không hợp lệ.") from None
+    if not isinstance(config, dict):
+        raise ValueError("Dữ liệu cấu hình SMTP nguồn không hợp lệ.")
+
+    export_ciphertext = encrypt_setting_value(clear_config)
+    export_rows = [
+        (key, export_ciphertext if key == "smtp_config" else value, updated_at)
+        for key, value, updated_at in settings
+    ]
 
     # Exclusive creation also prevents concurrent exports from replacing a file.
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -54,28 +68,24 @@ def export_clean_smtp_db(
             pass
     except FileExistsError:
         raise FileExistsError("Tệp đích đã tồn tại. Hãy chọn một tên tệp mới.") from None
-    init_db(db_path=str(output_path))
-
-    # 4. Chep cac ban ghi SMTP ma hoa vao bang system_settings cua file dich
-    dst_conn = sqlite3.connect(output_path)
-    with dst_conn:
-        for row in settings:
-            dst_conn.execute(
-                "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, ?);",
-                (row["key"], row["value"], row["updated_at"]),
+    try:
+        init_db(db_path=str(output_path))
+        with closing(sqlite3.connect(output_path)) as dst_conn, dst_conn:
+            dst_conn.executemany(
+                "INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?);",
+                export_rows,
             )
-    dst_conn.close()
+    except (OSError, sqlite3.Error):
+        output_path.unlink(missing_ok=True)
+        raise
 
     print("==================================================================")
     print("  XUAT CSDL MAU SMTP (CLEAN DB TEMPLATE) THANH CONG!")
     print("==================================================================")
     print(f"  * File CSDL mau:  {output_path.resolve()}")
-    print(f"  * So ban ghi chep: {len(settings)} (smtp_config & ma PIN ma hoa)")
-    print("  * Dữ liệu bảo mật:  0 users, 0 messages, 0 tokens (Hoàn toàn sạch)")
-    print("\n[Huong dan su dung]:")
-    print(f"  1. File '{output_path.name}' da duoc tao tai thu muc data/.")
-    print("  2. Dung lenh 'python scripts/import_smtp_config.py' de nap cau hinh vao CSDL hien tai.")
-    print("  3. Hoac doi ten thanh 'chat_history.db' neu khoi tao moi truong moi tu dau.")
+    print(f"  * So muc SMTP: {len(export_rows)}")
+    print("  * Cau hinh SMTP da duoc ma hoa lai bang DB_ENCRYPTION_KEY hien tai.")
+    print("  * Dung scripts/import_smtp_config.py de nhap tep mau.")
     print("==================================================================")
 
 
@@ -91,6 +101,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         export_clean_smtp_db(output_db_path=args.output)
-    except (ValueError, FileExistsError) as exc:
+    except (ValueError, OSError, sqlite3.Error) as exc:
         raise SystemExit(str(exc)) from None
 
