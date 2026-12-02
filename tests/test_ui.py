@@ -85,10 +85,15 @@ def test_health_and_root_endpoints():
 
 def test_chainlit_app_entrypoint_valid():
     """Kiem tra module chainlit_app hop le va san sang thuc thi."""
+    from hashlib import sha256
+    from pathlib import Path
+
     import rag_chatbot.chainlit_app as cl_app
     assert hasattr(cl_app, "oauth_callback")
     assert hasattr(cl_app, "main")
     assert hasattr(cl_app, "on_chat_resume")
+    revision = sha256(Path("public/custom.js").read_bytes()).hexdigest()[:12]
+    assert cl_app.chainlit_config.ui.custom_js == f"/public/custom.js?v={revision}"
 
 
 def test_source_attribution_rejects_mismatched_device():

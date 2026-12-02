@@ -135,12 +135,14 @@
         if (currentUserChecked || currentUserChecking) return;
         currentUserChecking = true;
         try {
-            const res = await fetch("/user");
+            const res = await fetch("/user", { cache: "no-store" });
             if (res.ok) {
                 const user = await res.json();
+                const role = user?.metadata?.role;
+                if (!role) return;
                 currentUserChecked = true;
-                currentUserRole = user?.metadata?.role || "";
-                if (currentUserRole) window.setTimeout(checkSession, 5000);
+                currentUserRole = role;
+                window.setTimeout(checkSession, 5000);
                 injectAdminHeaderButton();
             }
         } catch (e) {
@@ -223,7 +225,7 @@
         enhanceLoginPage();
         enhanceComposer();
         translateWatermarkAndLabels();
-        if (!currentUserChecked) {
+        if (!currentUserChecked && document.getElementById("user-nav-button")) {
             checkCurrentUser();
         } else {
             injectAdminHeaderButton();

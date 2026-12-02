@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 from functools import wraps
+from hashlib import sha256
 import os
+from pathlib import Path
 from typing import Any, Optional
 import logging
 
@@ -42,6 +44,7 @@ elif len(settings.chainlit_auth_secret) < 32:
     raise RuntimeError("CHAINLIT_AUTH_SECRET phải có ít nhất 32 ký tự.")
 
 import chainlit as cl
+from chainlit.config import config as chainlit_config
 from chainlit.session import WebsocketSession
 from chainlit.types import DeleteFeedbackRequest, UpdateFeedbackRequest
 from chainlit.user import User
@@ -65,6 +68,13 @@ from chainlit.auth.jwt import decode_jwt
 from jwt import InvalidTokenError
 
 init_db()
+
+ADMIN_DASHBOARD_LINK = "[Mở bảng quản trị](/public/admin.html)"
+
+if chainlit_config.ui.custom_js == "/public/custom.js":
+    public_script = Path(__file__).resolve().parents[2] / "public" / "custom.js"
+    revision = sha256(public_script.read_bytes()).hexdigest()[:12]
+    chainlit_config.ui.custom_js = f"/public/custom.js?v={revision}"
 
 
 def get_active_chainlit_user(user: User | None) -> dict[str, Any] | None:
@@ -111,7 +121,6 @@ for _event, _handler in list(sio.handlers["/"].items()):
         sio.on(_event, handler=require_active_socket(_handler))
 
 from starlette.responses import FileResponse
-from pathlib import Path
 import mimetypes
 
 for _r in cl_server.router.routes:
@@ -285,10 +294,8 @@ async def on_chat_start():
 
     admin_hint = ""
     if admin_user:
-        admin_hint = (
-            f"\n\n> 🛡️ **Quản trị viên:** Bạn có toàn quyền quản trị hệ thống. "
-            f"Vui lòng nhấn nút **Quản trị** ở góc trên bên phải để mở Bảng điều khiển quản trị."
-        )
+        role_label = "Super Admin" if admin_user["role"] == "super_admin" else "Quản trị viên"
+        admin_hint = f"\n\n> 🛡️ **{role_label}** · {ADMIN_DASHBOARD_LINK}"
 
     welcome_text = (
         f"Xin chào **{username}**! 👋\n\n"
@@ -390,7 +397,7 @@ async def on_message(message: cl.Message):
             return
 
         await cl.Message(
-            content="🛡️ **Bảng điều khiển Quản trị viên:**\n\nVui lòng nhấn nút **Quản trị** ở góc trên bên phải thanh tiêu đề để mở Bảng điều khiển quản trị riêng biệt."
+            content=f"🛡️ {ADMIN_DASHBOARD_LINK}"
         ).send()
         return
 
@@ -495,7 +502,7 @@ async def on_message(message: cl.Message):
 async def redirect_legacy_admin_action(action: cl.Action):
     """Cuoc chat cu van co the chua nut quan tri tu phien ban truoc."""
     if check_admin_privilege(cl.user_session.get("user")):
-        await cl.Message(content="Vui lòng mở **Quản trị** trên thanh tiêu đề để tiếp tục.").send()
+        await cl.Message(content=f"🛡️ {ADMIN_DASHBOARD_LINK}").send()
     else:
         await cl.Message(content="Bạn cần quyền quản trị để thực hiện thao tác này.").send()
 
