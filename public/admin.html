@@ -1008,7 +1008,11 @@
                     <td data-label="Người thao tác">${escapeHtml(log.admin_username || log.actor_id.slice(0, 8))}</td>
                     <td data-label="Hành động"><span class="badge badge-admin">${escapeHtml(labels[log.action] || log.action)}</span></td>
                     <td data-label="Tài khoản">${escapeHtml(log.target_username || log.target_id.slice(0, 8))}</td>
-                    <td data-label="Chi tiết" class="audit-detail wide-cell">${escapeHtml([log.reason || log.details, log.ip_address && `IP: ${log.ip_address}`].filter(Boolean).join("\n") || "—")}</td>
+                    <td data-label="Chi tiết" class="audit-detail wide-cell">${escapeHtml([
+                        log.details?.trim(),
+                        log.reason?.trim() && `Lý do: ${log.reason.trim()}`,
+                        log.ip_address && `IP: ${log.ip_address}`,
+                    ].filter(Boolean).join("\n") || "—")}</td>
                 </tr>
             `).join("");
         }

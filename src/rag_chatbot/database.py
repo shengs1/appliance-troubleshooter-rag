@@ -605,6 +605,17 @@ def revoke_all_user_sessions(user_id: str, db_path: str | None = None) -> None:
 # Cac thao tac Quan tri tai khoan (Admin Operations)
 # ==============================================================
 
+AUDIT_ACTION_DETAILS = {
+    "LOCK": "Đã khóa đăng nhập và thu hồi các phiên hiện có.",
+    "UNLOCK": "Đã mở khóa. Tài khoản có thể đăng nhập lại.",
+    "PROMOTE": "Đã đổi vai trò từ USER lên ADMIN.",
+    "DEMOTE": "Đã đổi vai trò từ ADMIN xuống USER.",
+    "SEND_RESET_PASS": "Đã gửi email hướng dẫn đặt lại mật khẩu cho tài khoản.",
+    "DELETE": "Đã ẩn tài khoản và thu hồi các phiên. Lịch sử hội thoại được giữ lại.",
+    "admin_change_own_password": "Quản trị viên đã đổi mật khẩu của mình và thu hồi các phiên cũ.",
+}
+
+
 def insert_audit_log(
     conn: sqlite3.Connection,
     admin_id: str,
@@ -616,12 +627,13 @@ def insert_audit_log(
     ip_address: str | None = None,
 ) -> None:
     """Ghi cung giao dich voi thay doi tai khoan."""
+    description = details or AUDIT_ACTION_DETAILS.get(action)
     conn.execute(
         """
         INSERT INTO admin_audit_logs (id, admin_id, action, target_user_id, details, reason, ip_address, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?);
         """,
-        (str(uuid.uuid4()), admin_id, action, target_user_id, details, reason, ip_address,
+        (str(uuid.uuid4()), admin_id, action, target_user_id, description, reason, ip_address,
          datetime.now(timezone.utc).isoformat()),
     )
 
@@ -906,7 +918,12 @@ def get_admin_audit_logs(limit: int = 20, db_path: str | None = None) -> list[di
             """,
             (limit,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        logs = [dict(row) for row in rows]
+        # Dien mo ta khi doc cac dong da duoc ghi truoc khi cot chi tiet duoc su dung.
+        for log in logs:
+            if not (log["details"] or "").strip():
+                log["details"] = AUDIT_ACTION_DETAILS.get(log["action"])
+        return logs
 
 
 # ==============================================================================

@@ -339,6 +339,7 @@ def test_11_admin_trigger_password_reset(admin_client, user_client):
         assert log is not None
         assert log["action"] == "SEND_RESET_PASS"
         assert log["ip_address"] == "127.0.0.1"
+        assert "hướng dẫn đặt lại mật khẩu" in log["details"]
 
 
 # 12. Cac endpoint giao dien Admin HTML cu da go bo va bao toan lich su tro chuyen
@@ -463,6 +464,35 @@ def test_15_delete_requires_a_staff_session(user_client):
     body = {"current_password": info["password"]}
     assert client.request("DELETE", endpoint, json=body).status_code == 401
     assert user.request("DELETE", endpoint, json=body).status_code == 403
+
+
+def test_audit_describes_older_rows_without_overwriting_original_details(admin_client, user_client):
+    from datetime import datetime, timezone
+
+    admin, actor = admin_client
+    _, target = user_client
+    created_at = datetime.now(timezone.utc).isoformat()
+    missing, explicit = uuid.uuid4().hex, uuid.uuid4().hex
+    with get_db_connection() as conn:
+        conn.executemany(
+            """
+            INSERT INTO admin_audit_logs
+                (id, admin_id, action, target_user_id, details, reason, ip_address, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (missing, actor["id"], "DEMOTE", target["id"], None, None, "127.0.0.1", created_at),
+                (explicit, actor["id"], "LOCK", target["id"], "Nội dung đã ghi", "Kiểm tra tài khoản", None, created_at),
+            ],
+        )
+
+    logs = {item["id"]: item for item in admin.get("/admin/audit-logs").json()}
+    assert logs[missing]["details"] == "Đã đổi vai trò từ ADMIN xuống USER."
+    assert logs[missing]["ip_address"] == "127.0.0.1"
+    assert logs[explicit]["details"] == "Nội dung đã ghi"
+    assert logs[explicit]["reason"] == "Kiểm tra tài khoản"
+    with get_db_connection() as conn:
+        assert conn.execute("SELECT details FROM admin_audit_logs WHERE id = ?", (missing,)).fetchone()[0] is None
 
 
 def test_admin_cannot_replace_own_password_without_current_password(admin_client):
