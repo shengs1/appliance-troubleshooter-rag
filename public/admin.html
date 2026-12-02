@@ -131,6 +131,17 @@
             border-color: var(--danger);
         }
 
+        .btn-lock {
+            background: rgba(251, 191, 36, 0.12);
+            border-color: rgba(251, 191, 36, 0.4);
+            color: #fde68a;
+        }
+
+        .btn-lock:hover {
+            background: rgba(251, 191, 36, 0.24);
+            border-color: #fbbf24;
+        }
+
         .btn-success {
             background: var(--success-bg);
             color: #86efac;
@@ -284,9 +295,9 @@
         .badge-admin { background: rgba(56, 189, 248, 0.15); color: #7dd3fc; }
         .badge-user { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
 
-        th:last-child, td:last-child {
-            white-space: nowrap !important;
-            min-width: 360px;
+        .delete-column {
+            border-left: 1px solid var(--border);
+            white-space: nowrap;
         }
 
         .actions-cell {
@@ -430,11 +441,12 @@
                                 <th>Vai trò</th>
                                 <th>Trạng thái</th>
                                 <th>Ngày tạo</th>
-                                <th>Thao tác</th>
+                                <th>Quản lý tài khoản</th>
+                                <th class="delete-column">Xóa tài khoản</th>
                             </tr>
                         </thead>
                         <tbody id="user-tbody">
-                            <tr><td colspan="7" style="text-align: center; color: var(--text-sub);">Đang tải dữ liệu...</td></tr>
+                            <tr><td colspan="8" style="text-align: center; color: var(--text-sub);">Đang tải dữ liệu...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -679,7 +691,7 @@
 
             const tbody = document.getElementById("user-tbody");
             if (users.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-sub);">Không tìm thấy tài khoản nào.</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-sub);">Không tìm thấy tài khoản nào.</td></tr>`;
                 return;
             }
 
@@ -700,8 +712,8 @@
                         <td>${createdDate}</td>
                         <td>
                             <div class="actions-cell">
-                                <button data-action="status" class="btn btn-sm ${isActive ? "btn-danger" : "btn-success"}">
-                                    ${isActive ? "🔒 Khóa" : "🔓 Mở khóa"}
+                                <button type="button" data-action="status" class="btn btn-sm ${isActive ? "btn-lock" : "btn-success"}">
+                                    ${isActive ? "🔒 Khóa đăng nhập" : "🔓 Mở khóa đăng nhập"}
                                 </button>
                                 <button data-action="role" class="btn btn-sm">
                                     ${isAdmin ? "Hạ quyền User" : "Nâng quyền Admin"}
@@ -709,10 +721,12 @@
                                 <button data-action="reset" class="btn btn-sm btn-primary">
                                     🔑 Gửi Reset Pass
                                 </button>
-                                <button data-action="delete" class="btn btn-sm" style="background: #dc2626; color: #ffffff;" title="Xóa tài khoản vĩnh viễn">
-                                    🗑️ Xóa
-                                </button>
                             </div>
+                        </td>
+                        <td class="delete-column">
+                            <button type="button" data-action="delete" class="btn btn-sm btn-danger">
+                                🗑️ Xóa vĩnh viễn
+                            </button>
                         </td>
                     </tr>
                 `;
@@ -731,15 +745,19 @@
         }
 
         async function toggleUserStatus(userId, username, newStatus) {
-            const actionLabel = newStatus === "locked" ? "KHÓA" : "MỞ KHÓA";
-            if (!confirm(`Bạn có chắc chắn muốn ${actionLabel} tài khoản "${username}"?`)) return;
+            const locking = newStatus === "locked";
+            const actionLabel = locking ? "Khóa đăng nhập" : "Mở khóa đăng nhập";
+            const effect = locking
+                ? "Phiên hiện tại sẽ bị thu hồi. Tài khoản và lịch sử chat vẫn được lưu."
+                : "Tài khoản có thể đăng nhập lại.";
+            if (!confirm(`${actionLabel} cho "${username}"?\n\n${effect}`)) return;
 
             const res = await apiFetch(`/admin/users/${userId}/status`, {
                 method: "PATCH",
                 body: JSON.stringify({ status: newStatus })
             });
             if (res && res.ok) {
-                showToast(`Đã ${actionLabel.toLowerCase()} tài khoản ${username} thành công!`, "success");
+                showToast(`Đã ${actionLabel.toLowerCase()} cho ${username}.`, "success");
                 verifyAndLoadDashboard();
             } else if (res) {
                 const err = await res.json();
@@ -864,11 +882,16 @@
                 return;
             }
 
+            const actionLabels = new Map([
+                ["status_change:locked", "Khóa đăng nhập"],
+                ["status_change:active", "Mở khóa đăng nhập"],
+                ["admin_delete_user", "Xóa vĩnh viễn"],
+            ]);
             tbody.innerHTML = logs.map(l => `
                 <tr>
                     <td style="color: var(--text-sub);">${(l.created_at || "").replace("T", " ").substring(0, 19)}</td>
                     <td style="font-family: monospace;">${(l.admin_id || "").substring(0, 8)}...</td>
-                    <td><span class="badge badge-admin">${escapeHtml(l.action || "")}</span></td>
+                    <td><span class="badge badge-admin">${escapeHtml(actionLabels.get(l.action) || l.action || "")}</span></td>
                     <td style="font-family: monospace;">${(l.target_user_id || "").substring(0, 8)}...</td>
                     <td>${escapeHtml(l.details || "")}</td>
                 </tr>

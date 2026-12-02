@@ -120,7 +120,8 @@ flowchart TD
 - **Tính năng quản trị đầy đủ**:
   - Xem thống kê: Tổng số người dùng, số tài khoản hoạt động, số tài khoản bị khóa.
   - Tìm kiếm và phân trang danh sách tài khoản theo username / email.
-  - Khóa (Lock) / Mở khóa (Unlock) tài khoản (kèm cơ chế bảo vệ không cho phép khóa Admin cuối cùng).
+  - Khóa hoặc mở khóa đăng nhập. Khóa tài khoản thu hồi phiên hiện tại và giữ lịch sử chat. Hệ thống bảo vệ quản trị viên cuối cùng đang hoạt động.
+  - Xóa vĩnh viễn tài khoản và lịch sử chat qua nút ở cột riêng. Khi xóa một quản trị viên khác, cần xác nhận bằng mật khẩu của người đang thao tác.
   - Phân quyền tài khoản (Nâng lên Admin / Hạ xuống User).
   - Kích hoạt gửi email đặt lại mật khẩu cho người dùng.
   - Tra cứu nhật ký kiểm toán quản trị (Admin Audit Logs).

@@ -370,7 +370,8 @@ def test_11_admin_trigger_password_reset(admin_client, user_client):
 
 
 # 12. Cac endpoint giao dien Admin HTML cu da go bo va bao toan lich su tro chuyen
-def test_12_admin_chainlit_integration_and_history_preservation(admin_client, user_client):
+@pytest.mark.parametrize("target_role", ["user", "admin"])
+def test_12_admin_chainlit_integration_and_history_preservation(admin_client, user_client, target_role):
     # Kiem tra /admin-ui cu cua Gradio da duoc go bo khoi FastAPI (tra ve 404)
     res_admin_ui = client.get("/admin-ui")
     assert res_admin_ui.status_code == 404
@@ -388,9 +389,10 @@ def test_12_admin_chainlit_integration_and_history_preservation(admin_client, us
     normal_cl_user = User(identifier=user_info["username"], metadata={"id": user_info["id"], "role": "user", "auth_version": 0})
     assert check_admin_privilege(normal_cl_user) is None
 
-    # Kiem tra bao toan lich su tro chuyen khi tai khoan bi khoa/mo khoa (soft-lock)
-    a_client, _ = admin_client
-    _, user_info = user_client
+    user_id = user_info["id"]
+    if target_role == "admin":
+        promoted = a_client.patch(f"/admin/users/{user_id}/role", json={"role": "admin"})
+        assert promoted.status_code == 200
 
     # Tao lich su hoi thoai cho user
     turn = save_chat_turn(
@@ -400,21 +402,23 @@ def test_12_admin_chainlit_integration_and_history_preservation(admin_client, us
     )
     conv_id = turn["conversation_id"]
 
-    # Admin khoa tai khoan
-    a_client.patch(f"/admin/users/{user_info['id']}/status", json={"status": "locked"})
+    messages = get_conversation_messages(conv_id)
+    assert len(messages) == 2
 
-    # Admin mo khoa tai khoan
-    a_client.patch(f"/admin/users/{user_info['id']}/status", json={"status": "active"})
+    for new_status in ("locked", "active"):
+        response = a_client.patch(f"/admin/users/{user_id}/status", json={"status": new_status})
+        assert response.status_code == 200
+        account = a_client.get(f"/admin/users/{user_id}").json()
+        assert account["id"] == user_id
+        assert account["role"] == target_role
+        assert account["status"] == new_status
+        assert any(c["id"] == conv_id for c in get_user_conversations(user_id))
+        assert get_conversation_messages(conv_id) == messages
 
-    # Lich su hoi thoai van ton tai nguyen ven 100%
-    convs = get_user_conversations(user_info["id"])
-    assert len(convs) >= 1
-    assert any(c["id"] == conv_id for c in convs)
-
-    msgs = get_conversation_messages(conv_id)
-    assert len(msgs) == 2
-    assert msgs[0]["content"] == "Tủ lạnh kêu to sửa sao?"
-    assert msgs[1]["content"] == "Kiểm tra lại chân đế tủ lạnh."
+    audit = a_client.get("/admin/audit-logs").json()
+    actions = [item["action"] for item in audit if item["target_user_id"] == user_id]
+    assert actions[:2] == ["status_change:active", "status_change:locked"]
+    assert "admin_delete_user" not in actions
 
 
 def test_13_admin_bridge_token_and_logout_revocation(admin_client, user_client):
