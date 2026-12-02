@@ -87,6 +87,7 @@
             display: flex;
             align-items: center;
             gap: 12px;
+            flex-wrap: wrap;
         }
 
         .btn {
@@ -253,12 +254,23 @@
         }
 
         /* Table */
-        .table-responsive {
-            overflow-x: auto;
+        .search-controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            max-width: 100%;
+        }
+
+        .search-controls input {
+            min-width: 0;
+            max-width: 100%;
+            box-sizing: border-box;
         }
 
         table {
             width: 100%;
+            table-layout: fixed;
+            overflow-wrap: anywhere;
             border-collapse: collapse;
             font-size: 0.85rem;
             text-align: left;
@@ -293,24 +305,82 @@
         .badge-active { background: var(--success-bg); color: #86efac; }
         .badge-locked { background: var(--danger-bg); color: #fca5a5; }
         .badge-admin { background: rgba(56, 189, 248, 0.15); color: #7dd3fc; }
+        .badge-super_admin { background: #382d56; color: #e9d5ff; }
         .badge-user { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
 
-        .delete-column {
-            border-left: 1px solid var(--border);
-            white-space: nowrap;
+        .account-email {
+            display: block;
+            color: var(--text-sub);
+            font-size: 0.8rem;
+            margin-top: 4px;
         }
 
         .actions-cell {
             display: flex;
-            align-items: center;
+            flex-wrap: wrap;
             gap: 6px;
-            flex-wrap: nowrap !important;
-            white-space: nowrap !important;
         }
 
-        .actions-cell .btn {
-            white-space: nowrap !important;
-            flex-shrink: 0 !important;
+        .self-label { color: var(--text-sub); font-size: 0.75rem; }
+        .audit-detail { white-space: pre-wrap; }
+        .dialog {
+            box-sizing: border-box;
+            width: min(460px, calc(100% - 24px));
+            padding: 22px;
+            color: var(--text-main);
+            background: var(--bg-card);
+            border: 1px solid #475569;
+            border-radius: 14px;
+            overflow-wrap: anywhere;
+        }
+        .dialog::backdrop { background: #080b13bd; }
+        .dialog.danger { border-color: var(--danger); }
+        .dialog h2 { font-size: 1.15rem; margin: 0 0 12px; }
+        .dialog.danger h2, .dialog-error { color: #fca5a5; }
+        .dialog label { display: block; margin-top: 14px; }
+        .dialog input, .dialog textarea {
+            box-sizing: border-box;
+            width: 100%;
+            margin-top: 6px;
+            padding: 9px;
+            background: #1e293b;
+            color: var(--text-main);
+            border: 1px solid #475569;
+            border-radius: 8px;
+        }
+        .dialog textarea { resize: vertical; }
+        .dialog [hidden] { display: none; }
+        .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        @media (max-width: 780px) {
+            header { position: static; flex-wrap: wrap; gap: 10px; padding: 12px; }
+            .main-wrapper { padding: 12px; }
+            .card { padding: 14px; }
+            .pagination-bar { flex-wrap: wrap; gap: 8px; }
+            .responsive-table, .responsive-table tbody { display: block; }
+            .responsive-table colgroup { display: none; }
+            .responsive-table thead {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                clip-path: inset(50%);
+                overflow: hidden;
+            }
+            .responsive-table tr {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                border-top: 1px solid #334155;
+                padding: 6px 0;
+            }
+            .responsive-table td { padding: 6px 8px; border: none; }
+            .responsive-table td::before {
+                display: block;
+                color: var(--text-sub);
+                font-size: 0.73rem;
+                content: attr(data-label);
+            }
+            .responsive-table .wide-cell, .responsive-table td[colspan] { grid-column: 1 / -1; }
         }
 
         /* Pagination */
@@ -425,28 +495,29 @@
             <div class="card">
                 <div class="card-header">
                     <h2 class="card-title">👥 Quản lý Danh sách Người dùng</h2>
-                    <div style="display: flex; gap: 10px;">
+                    <div class="search-controls">
                         <input type="text" id="user-search" class="search-box" placeholder="Tìm theo tên đăng nhập / email..." oninput="debounceSearch()" />
                         <button onclick="loadUsers()" class="btn btn-sm">🔄 Làm mới</button>
                     </div>
                 </div>
 
-                <div class="table-responsive">
-                    <table>
+                <div>
+                    <table class="responsive-table">
+                        <colgroup>
+                            <col style="width:29%"><col style="width:12%"><col style="width:11%">
+                            <col style="width:12%"><col style="width:36%">
+                        </colgroup>
                         <thead>
                             <tr>
-                                <th>ID</th>
-                                <th>Tên đăng nhập</th>
-                                <th>Email</th>
+                                <th>Tài khoản</th>
                                 <th>Vai trò</th>
                                 <th>Trạng thái</th>
                                 <th>Ngày tạo</th>
-                                <th>Quản lý tài khoản</th>
-                                <th class="delete-column">Xóa tài khoản</th>
+                                <th>Thao tác</th>
                             </tr>
                         </thead>
                         <tbody id="user-tbody">
-                            <tr><td colspan="8" style="text-align: center; color: var(--text-sub);">Đang tải dữ liệu...</td></tr>
+                            <tr><td colspan="5" style="text-align: center; color: var(--text-sub);">Đang tải dữ liệu...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -466,8 +537,12 @@
                     <h2 class="card-title">📜 Nhật ký Kiểm toán Quản trị (Audit Logs)</h2>
                     <button onclick="loadAuditLogs()" class="btn btn-sm">Làm mới nhật ký</button>
                 </div>
-                <div class="table-responsive">
-                    <table>
+                <div>
+                    <table class="responsive-table">
+                        <colgroup>
+                            <col style="width:18%"><col style="width:16%"><col style="width:17%">
+                            <col style="width:16%"><col style="width:33%">
+                        </colgroup>
                         <thead>
                             <tr>
                                 <th>Thời gian</th>
@@ -489,32 +564,25 @@
     <!-- Notification Toast -->
     <div id="toast"></div>
 
-    <!-- Modal Xác nhận Xóa Tài khoản Vĩnh viễn -->
-    <div id="delete-modal" class="modal-backdrop" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.75); z-index: 1000; align-items: center; justify-content: center;">
-        <div style="background: #111827; border: 1px solid #ef4444; border-radius: 12px; max-width: 480px; width: 90%; padding: 24px; box-shadow: 0 20px 30px rgba(0,0,0,0.6);">
-            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 14px;">
-                <span style="font-size: 28px;">⚠️</span>
-                <h3 style="margin: 0; color: #f87171; font-size: 1.2rem; font-weight: 700;">Xác nhận Xóa Tài khoản Vĩnh viễn</h3>
+    <dialog id="account-dialog" class="dialog" aria-labelledby="action-title" aria-describedby="action-description">
+        <form id="account-form">
+            <h2 id="action-title"></h2>
+            <p id="action-description"></p>
+            <label id="action-reason-field" hidden>
+                Lý do khóa
+                <textarea id="action-reason" rows="3" maxlength="500"></textarea>
+            </label>
+            <label id="action-password-field" hidden>
+                Mật khẩu của bạn
+                <input id="action-password" type="password" maxlength="1024" autocomplete="current-password">
+            </label>
+            <p id="action-error" class="dialog-error" role="alert" hidden></p>
+            <div class="dialog-buttons">
+                <button id="action-cancel" type="button" class="btn">Hủy</button>
+                <button id="action-submit" type="submit" class="btn btn-primary">Xác nhận</button>
             </div>
-            <p style="color: #cbd5e1; font-size: 0.9rem; line-height: 1.5; margin-bottom: 12px;">
-                Bạn đang yêu cầu xóa tài khoản: <strong id="delete-target-username" style="color: #fff;"></strong> (<span id="delete-target-email" style="color: #94a3b8;"></span>).
-            </p>
-            <p style="color: #fca5a5; font-size: 0.85rem; line-height: 1.4; background: rgba(239, 68, 68, 0.12); padding: 12px; border-radius: 6px; border: 1px solid rgba(239, 68, 68, 0.3); margin-bottom: 16px;">
-                ⚠️ <strong>Cảnh báo:</strong> Mọi phiên làm việc, mã đặt lại mật khẩu và toàn bộ lịch sử hội thoại của tài khoản này sẽ bị xóa khỏi cơ sở dữ liệu. Thao tác này <strong>không thể hoàn tác</strong>!
-            </p>
-            <div id="admin-verify-container" style="display: none; margin-bottom: 20px; padding: 12px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 8px;">
-                <label style="display: block; color: #fca5a5; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px;">
-                    🛡️ <strong>Bảo vệ Quản trị viên:</strong> Nhập mật khẩu xác thực để xóa tài khoản Admin:
-                </label>
-                <input type="password" id="admin-verify-password" placeholder="Nhập mật khẩu (mật khẩu hiện tại)..." style="width: 100%; box-sizing: border-box; background: #1e293b; border: 1px solid #ef4444; color: #fff; padding: 8px 12px; border-radius: 6px; font-size: 0.9rem; outline: none;">
-                <div id="admin-verify-error" style="color: #f87171; font-size: 0.8rem; margin-top: 6px; display: none;">Mật khẩu xác thực không đúng. Vui lòng nhập đúng mật khẩu hiện tại!</div>
-            </div>
-            <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                <button onclick="closeDeleteModal()" class="btn btn-sm" style="background: #334155; color: #fff;">Hủy</button>
-                <button id="confirm-delete-btn" onclick="executeDeleteUser()" class="btn btn-sm" style="background: #dc2626; color: #fff; font-weight: 600;">Xác nhận Xóa Vĩnh Viễn</button>
-            </div>
-        </div>
-    </div>
+        </form>
+    </dialog>
 
     <script src="/service-urls.js"></script>
     <script>
@@ -522,6 +590,9 @@
         let currentPage = 1;
         let totalPages = 1;
         let searchTimer = null;
+        let currentUser = null;
+        const roleLabels = { user: "USER", admin: "ADMIN", super_admin: "SUPER ADMIN" };
+        const roleRank = { user: 0, admin: 1, super_admin: 2 };
 
         // Init Token & Auth Bridge
         document.addEventListener("DOMContentLoaded", async () => {
@@ -603,9 +674,10 @@
                 });
                 const data = await res.json();
                 if (res.ok) {
-                    if (data.user && data.user.role === "admin") {
+                    if (data.user && ["admin", "super_admin"].includes(data.user.role)) {
                         adminToken = data.session_token;
                         sessionStorage.setItem("admin_token", adminToken);
+                        document.getElementById("admin-pass-input").value = "";
                         document.getElementById("auth-error-screen").style.display = "none";
                         verifyAndLoadDashboard();
                     } else {
@@ -629,6 +701,13 @@
         }
 
         function showAuthError(msg) {
+            adminToken = "";
+            currentUser = null;
+            sessionStorage.removeItem("admin_token");
+            if (dialog.open) dialog.close();
+            const loginButton = document.getElementById("admin-direct-login-btn");
+            loginButton.disabled = false;
+            loginButton.textContent = "Đăng nhập Bảng điều khiển";
             document.getElementById("dashboard-content").style.display = "none";
             document.getElementById("auth-error-screen").style.display = "block";
             document.getElementById("auth-error-detail").innerText = msg;
@@ -640,10 +719,9 @@
             options.headers["Content-Type"] = "application/json";
 
             try {
-                const res = await fetch(API_BASE + endpoint, options);
-                if (res.status === 401 || res.status === 403) {
-                    showAuthError("Phiên quản trị viên đã hết hạn hoặc không có quyền Admin.");
-                    sessionStorage.removeItem("admin_token");
+                const res = await fetch(API_BASE + endpoint, { ...options, cache: "no-store" });
+                if (res.status === 401) {
+                    showAuthError("Phiên quản trị đã hết hạn. Vui lòng đăng nhập lại.");
                     return null;
                 }
                 return res;
@@ -654,246 +732,258 @@
         }
 
         async function verifyAndLoadDashboard() {
-            const res = await apiFetch("/admin/stats");
-            if (!res || !res.ok) return;
-
-            const stats = await res.json();
-            document.getElementById("stat-total").innerText = stats.total_users || 0;
-            document.getElementById("stat-active").innerText = stats.active_users || 0;
-            document.getElementById("stat-locked").innerText = stats.locked_users || 0;
-            document.getElementById("stat-convs").innerText = stats.total_conversations || 0;
-
+            const response = await apiFetch("/admin/me");
+            if (!response?.ok) {
+                if (response?.status === 403) showAuthError("Tài khoản hiện tại cần quyền quản trị.");
+                return;
+            }
+            currentUser = await response.json();
             document.getElementById("auth-error-screen").style.display = "none";
             document.getElementById("dashboard-content").style.display = "block";
-            document.getElementById("admin-badge").innerText = "🛡️ Quản trị viên đã xác thực";
-
-            loadUsers();
-            loadAuditLogs();
+            document.getElementById("admin-badge").textContent = `${currentUser.username} · ${roleLabels[currentUser.role]}`;
+            await refreshDashboard();
         }
 
+        async function refreshDashboard() {
+            await Promise.all([loadStats(), loadUsers(), loadAuditLogs()]);
+        }
+
+        async function loadStats() {
+            const response = await apiFetch("/admin/stats");
+            if (!response?.ok) return;
+            const stats = await response.json();
+            document.getElementById("stat-total").textContent = stats.total_users ?? 0;
+            document.getElementById("stat-active").textContent = stats.active_users ?? 0;
+            document.getElementById("stat-locked").textContent = stats.locked_users ?? 0;
+            document.getElementById("stat-convs").textContent = stats.total_conversations ?? 0;
+        }
+
+        function canManage(user) {
+            return currentUser && currentUser.id !== user.id && roleRank[currentUser.role] > roleRank[user.role];
+        }
+
+        function makeButton(label, style, callback) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = `btn btn-sm ${style}`.trim();
+            button.textContent = label;
+            if (callback) button.addEventListener("click", callback);
+            else button.disabled = true;
+            return button;
+        }
+
+        let userListRequest = 0;
         async function loadUsers() {
-            const searchVal = document.getElementById("user-search").value.trim();
-            let url = `/admin/users?page=${currentPage}&page_size=10`;
-            if (searchVal) {
-                url += `&search=${encodeURIComponent(searchVal)}`;
+            const requested = ++userListRequest;
+            const search = document.getElementById("user-search").value.trim();
+            const response = await apiFetch(`/admin/users?page=${currentPage}&page_size=10&search=${encodeURIComponent(search)}`);
+            if (!response?.ok || requested !== userListRequest) return;
+            const data = await response.json();
+            if (requested !== userListRequest) return;
+            totalPages = Math.max(1, Math.ceil(data.total / 10));
+            if (currentPage > totalPages) {
+                currentPage = totalPages;
+                await loadUsers();
+                return;
             }
-
-            const res = await apiFetch(url);
-            if (!res || !res.ok) return;
-
-            const data = await res.json();
-            const users = data.users || [];
-            totalPages = Math.max(1, Math.ceil((data.total || 0) / 10));
-
-            document.getElementById("page-info").innerText = `Trang ${currentPage} / ${totalPages} (Tổng: ${data.total || 0})`;
-            document.getElementById("btn-prev").disabled = (currentPage <= 1);
-            document.getElementById("btn-next").disabled = (currentPage >= totalPages);
+            document.getElementById("page-info").textContent = `Trang ${currentPage} / ${totalPages} · ${data.total} tài khoản`;
+            document.getElementById("btn-prev").disabled = currentPage <= 1;
+            document.getElementById("btn-next").disabled = currentPage >= totalPages;
 
             const tbody = document.getElementById("user-tbody");
-            if (users.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-sub);">Không tìm thấy tài khoản nào.</td></tr>`;
+            if (!data.users.length) {
+                tbody.innerHTML = '<tr><td colspan="5">Không tìm thấy tài khoản.</td></tr>';
                 return;
             }
-
-            tbody.innerHTML = users.map(u => {
-                const isActive = (u.status === "active");
-                const isAdmin = (u.role === "admin");
-                const statusBadge = isActive ? `<span class="badge badge-active">Hoạt động</span>` : `<span class="badge badge-locked">Đã khóa</span>`;
-                const roleBadge = isAdmin ? `<span class="badge badge-admin">Admin</span>` : `<span class="badge badge-user">User</span>`;
-                const createdDate = u.created_at ? u.created_at.substring(0, 10) : "";
-
-                return `
-                    <tr>
-                        <td style="font-family: monospace; color: var(--text-sub);">${u.id.substring(0, 8)}...</td>
-                        <td><strong>${escapeHtml(u.username)}</strong></td>
-                        <td>${escapeHtml(u.email || "-")}</td>
-                        <td>${roleBadge}</td>
-                        <td>${statusBadge}</td>
-                        <td>${createdDate}</td>
-                        <td>
-                            <div class="actions-cell">
-                                <button type="button" data-action="status" class="btn btn-sm ${isActive ? "btn-lock" : "btn-success"}">
-                                    ${isActive ? "🔒 Khóa đăng nhập" : "🔓 Mở khóa đăng nhập"}
-                                </button>
-                                <button data-action="role" class="btn btn-sm">
-                                    ${isAdmin ? "Hạ quyền User" : "Nâng quyền Admin"}
-                                </button>
-                                <button data-action="reset" class="btn btn-sm btn-primary">
-                                    🔑 Gửi Reset Pass
-                                </button>
-                            </div>
-                        </td>
-                        <td class="delete-column">
-                            <button type="button" data-action="delete" class="btn btn-sm btn-danger">
-                                🗑️ Xóa vĩnh viễn
-                            </button>
-                        </td>
-                    </tr>
-                `;
-            }).join("");
-
-            tbody.querySelectorAll("tr").forEach((row, index) => {
-                const user = users[index];
-                row.querySelector('[data-action="status"]').onclick = () =>
-                    toggleUserStatus(user.id, user.username, user.status === "active" ? "locked" : "active");
-                row.querySelector('[data-action="role"]').onclick = () =>
-                    toggleUserRole(user.id, user.username, user.role === "admin" ? "user" : "admin");
-                row.querySelector('[data-action="reset"]').onclick = () => triggerReset(user.id, user.username);
-                row.querySelector('[data-action="delete"]').onclick = () =>
-                    confirmDeleteUser(user.id, user.username, user.email || "", user.role);
-            });
-        }
-
-        async function toggleUserStatus(userId, username, newStatus) {
-            const locking = newStatus === "locked";
-            const actionLabel = locking ? "Khóa đăng nhập" : "Mở khóa đăng nhập";
-            const effect = locking
-                ? "Phiên hiện tại sẽ bị thu hồi. Tài khoản và lịch sử chat vẫn được lưu."
-                : "Tài khoản có thể đăng nhập lại.";
-            if (!confirm(`${actionLabel} cho "${username}"?\n\n${effect}`)) return;
-
-            const res = await apiFetch(`/admin/users/${userId}/status`, {
-                method: "PATCH",
-                body: JSON.stringify({ status: newStatus })
-            });
-            if (res && res.ok) {
-                showToast(`Đã ${actionLabel.toLowerCase()} cho ${username}.`, "success");
-                verifyAndLoadDashboard();
-            } else if (res) {
-                const err = await res.json();
-                showToast(err.detail || "Thao tác thất bại", "error");
-            }
-        }
-
-        async function toggleUserRole(userId, username, newRole) {
-            const roleLabel = newRole === "admin" ? "Quản trị viên (Admin)" : "Người dùng thường (User)";
-            if (!confirm(`Bạn có chắc chắn muốn chuyển vai trò của "${username}" sang ${roleLabel}?`)) return;
-
-            const res = await apiFetch(`/admin/users/${userId}/role`, {
-                method: "PATCH",
-                body: JSON.stringify({ role: newRole })
-            });
-            if (res && res.ok) {
-                showToast(`Đã cập nhật vai trò ${username} thành ${newRole}!`, "success");
-                loadUsers();
-                loadAuditLogs();
-            } else if (res) {
-                const err = await res.json();
-                showToast(err.detail || "Thao tác thất bại", "error");
-            }
-        }
-
-        async function triggerReset(userId, username) {
-            if (!confirm(`Gửi email hướng dẫn đặt lại mật khẩu tới hòm thư của "${username}"?`)) return;
-
-            const res = await apiFetch(`/admin/users/${userId}/password-reset`, {
-                method: "POST"
-            });
-            if (res && res.ok) {
-                const data = await res.json();
-                showToast(data.message || "Đã gửi email khôi phục mật khẩu thành công!", "success");
-                loadAuditLogs();
-            } else if (res) {
-                const err = await res.json();
-                showToast(err.detail || "Thao tác thất bại", "error");
-            }
-        }
-
-        let pendingDeleteUserId = null;
-        let pendingDeleteUserRole = null;
-
-        function confirmDeleteUser(userId, username, email, role) {
-            pendingDeleteUserId = userId;
-            pendingDeleteUserRole = role;
-            document.getElementById("delete-target-username").innerText = username;
-            document.getElementById("delete-target-email").innerText = email || "Chưa có email";
-
-            const verifyBox = document.getElementById("admin-verify-container");
-            const passInput = document.getElementById("admin-verify-password");
-            const errBox = document.getElementById("admin-verify-error");
-            if (passInput) passInput.value = "";
-            if (errBox) errBox.style.display = "none";
-
-            if (role === "admin") {
-                if (verifyBox) verifyBox.style.display = "block";
-            } else {
-                if (verifyBox) verifyBox.style.display = "none";
-            }
-
-            const modal = document.getElementById("delete-modal");
-            modal.style.display = "flex";
-        }
-
-        function closeDeleteModal() {
-            pendingDeleteUserId = null;
-            pendingDeleteUserRole = null;
-            document.getElementById("delete-modal").style.display = "none";
-        }
-
-        async function executeDeleteUser() {
-            if (!pendingDeleteUserId) return;
-
-            const url = '/admin/users/' + pendingDeleteUserId;
-            const request = { method: "DELETE" };
-            if (pendingDeleteUserRole === "admin") {
-                const passInput = document.getElementById("admin-verify-password");
-                const errBox = document.getElementById("admin-verify-error");
-                if (!passInput?.value) {
-                    if (errBox) {
-                        errBox.innerText = "Nhập mật khẩu tài khoản quản trị đang sử dụng.";
-                        errBox.style.display = "block";
+            tbody.replaceChildren();
+            for (const user of data.users) {
+                const row = tbody.insertRow();
+                const account = row.insertCell();
+                account.className = "wide-cell";
+                account.innerHTML = `<strong>${escapeHtml(user.username)}</strong>` +
+                    `<span class="account-email">${escapeHtml(user.email || "—")}</span>`;
+                account.title = `ID: ${user.id}`;
+                const role = row.insertCell();
+                role.dataset.label = "Vai trò";
+                const knownRole = Object.hasOwn(roleLabels, user.role) ? user.role : "user";
+                role.innerHTML = `<span class="badge badge-${knownRole}">${roleLabels[knownRole]}</span>`;
+                const status = row.insertCell();
+                status.dataset.label = "Trạng thái";
+                status.innerHTML = user.status === "active"
+                    ? '<span class="badge badge-active">Hoạt động</span>'
+                    : '<span class="badge badge-locked">Đã khóa</span>';
+                const created = row.insertCell();
+                created.dataset.label = "Ngày tạo";
+                created.textContent = user.created_at?.slice(0, 10) || "—";
+                const actions = row.insertCell();
+                actions.className = "wide-cell";
+                if (!canManage(user)) {
+                    if (currentUser?.id === user.id) {
+                        actions.innerHTML = '<span class="self-label">Tài khoản của bạn</span>';
+                        const disabledActions = document.createElement("div");
+                        disabledActions.className = "actions-cell";
+                        disabledActions.append(
+                            makeButton("Khóa", "btn-lock"),
+                            makeButton("Hạ quyền", ""),
+                            makeButton("Xóa tài khoản", "btn-danger"),
+                        );
+                        actions.append(disabledActions);
                     }
+                    continue;
+                }
+                const buttons = document.createElement("div");
+                buttons.className = "actions-cell";
+                buttons.append(
+                    makeButton(user.status === "active" ? "Khóa" : "Mở khóa",
+                        user.status === "active" ? "btn-lock" : "btn-success", () => openAction(user, "status")),
+                );
+                if (currentUser.role === "super_admin") {
+                    buttons.append(makeButton(user.role === "user" ? "Nâng quyền" : "Hạ quyền", "", () => openAction(user, "role")));
+                }
+                if (user.email && user.status === "active") {
+                    buttons.append(makeButton("Gửi email đặt lại mật khẩu", "btn-primary", () => openAction(user, "reset")));
+                }
+                buttons.append(makeButton("Xóa tài khoản", "btn-danger", () => openAction(user, "delete")));
+                actions.append(buttons);
+            }
+        }
+
+        const dialog = document.getElementById("account-dialog");
+        const actionForm = document.getElementById("account-form");
+        const actionReason = document.getElementById("action-reason");
+        const actionPassword = document.getElementById("action-password");
+        const actionError = document.getElementById("action-error");
+        const actionSubmit = document.getElementById("action-submit");
+        const actionCancel = document.getElementById("action-cancel");
+        let pendingAction = null;
+        let submittingAction = false;
+
+        function openAction(user, kind) {
+            if (!canManage(user) || dialog.open) return;
+            const nextStatus = user.status === "active" ? "locked" : "active";
+            const nextRole = user.role === "user" ? "admin" : "user";
+            const actions = {
+                status: {
+                    title: nextStatus === "locked" ? "Khóa đăng nhập" : "Mở khóa đăng nhập",
+                    message: nextStatus === "locked"
+                        ? "Phiên đăng nhập hiện tại bị thu hồi. Lịch sử hội thoại vẫn được lưu."
+                        : "Tài khoản có thể đăng nhập lại.",
+                    suffix: "/status", method: "PATCH", body: { status: nextStatus },
+                    requireReason: nextStatus === "locked",
+                },
+                role: {
+                    title: nextRole === "admin" ? "Nâng quyền Admin" : "Hạ quyền User",
+                    message: "Tài khoản cần đăng nhập lại để sử dụng quyền mới.",
+                    suffix: "/role", method: "PATCH", body: { role: nextRole }, requirePassword: true,
+                },
+                reset: {
+                    title: "Gửi email đặt lại mật khẩu",
+                    message: `Gửi liên kết dùng một lần tới ${user.email}?`,
+                    suffix: "/password-reset", method: "POST",
+                },
+                delete: {
+                    title: "Xóa tài khoản",
+                    message: "Tài khoản sẽ bị ẩn và mất quyền đăng nhập. Lịch sử hội thoại vẫn được lưu.",
+                    suffix: "", method: "DELETE", requirePassword: true,
+                },
+            };
+            pendingAction = { ...actions[kind], targetId: user.id };
+            actionForm.reset();
+            actionError.hidden = true;
+            document.getElementById("action-title").textContent = pendingAction.title;
+            document.getElementById("action-description").textContent =
+                `${user.username} · ${pendingAction.message}`;
+            document.getElementById("action-reason-field").hidden = !pendingAction.requireReason;
+            document.getElementById("action-password-field").hidden = !pendingAction.requirePassword;
+            actionReason.required = Boolean(pendingAction.requireReason);
+            actionPassword.required = Boolean(pendingAction.requirePassword);
+            dialog.classList.toggle("danger", kind === "delete");
+            actionSubmit.className = kind === "delete" ? "btn btn-danger" : "btn btn-primary";
+            actionSubmit.textContent = pendingAction.title;
+            updateActionButton();
+            dialog.showModal();
+            (pendingAction.requireReason ? actionReason : pendingAction.requirePassword ? actionPassword : actionCancel).focus();
+        }
+
+        function updateActionButton() {
+            actionSubmit.disabled = !pendingAction || submittingAction ||
+                Boolean(pendingAction.requireReason && !actionReason.value.trim()) ||
+                Boolean(pendingAction.requirePassword && !actionPassword.value);
+        }
+
+        actionForm.addEventListener("input", updateActionButton);
+        actionCancel.addEventListener("click", () => dialog.close());
+        dialog.addEventListener("cancel", event => {
+            if (submittingAction) event.preventDefault();
+        });
+        dialog.addEventListener("close", () => {
+            actionForm.reset();
+            pendingAction = null;
+            actionError.hidden = true;
+        });
+        actionForm.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (actionSubmit.disabled || !pendingAction) return;
+            const action = pendingAction;
+            const body = { ...action.body };
+            if (action.requireReason) body.reason = actionReason.value.trim();
+            if (action.requirePassword) body.current_password = actionPassword.value;
+            actionPassword.value = "";
+            actionError.hidden = true;
+            actionCancel.disabled = true;
+            submittingAction = true;
+            updateActionButton();
+            try {
+                const response = await apiFetch(`/admin/users/${encodeURIComponent(action.targetId)}${action.suffix}`, {
+                    method: action.method,
+                    body: Object.keys(body).length ? JSON.stringify(body) : undefined,
+                });
+                if (!response?.ok) {
+                    if (!response && !currentUser) return;
+                    const data = response ? await response.json() : {};
+                    actionError.textContent = typeof data.detail === "string" ? data.detail : "Không thực hiện được thao tác.";
+                    actionError.hidden = false;
+                    if (action.requirePassword) actionPassword.focus();
                     return;
                 }
-                request.body = JSON.stringify({ current_password: passInput.value });
-                passInput.value = "";
-            }
-
-            const btn = document.getElementById("confirm-delete-btn");
-            btn.disabled = true;
-            btn.innerText = "Đang xóa...";
-            try {
-                const res = await apiFetch(url, request);
-                if (res && res.ok) {
-                    const data = await res.json();
-                    showToast(data.message || "Đã xóa tài khoản vĩnh viễn thành công!", "success");
-                    closeDeleteModal();
-                    verifyAndLoadDashboard();
-                } else if (res) {
-                    const err = await res.json();
-                    showToast(err.detail || "Không thể xóa tài khoản.", "error");
-                }
-            } catch (e) {
-                showToast("Lỗi kết nối máy chủ.", "error");
+                const data = await response.json();
+                dialog.close();
+                showToast(data.message || `Đã thực hiện: ${action.title}.`);
+                await refreshDashboard();
             } finally {
-                btn.disabled = false;
-                btn.innerText = "Xác nhận Xóa Vĩnh Viễn";
+                submittingAction = false;
+                actionCancel.disabled = false;
+                updateActionButton();
             }
-        }
+        });
 
         async function loadAuditLogs() {
-            const res = await apiFetch("/admin/audit-logs?limit=20");
-            if (!res || !res.ok) return;
-
-            const logs = await res.json();
+            const response = await apiFetch("/admin/audit-logs?limit=20");
+            if (!response?.ok) return;
+            const logs = await response.json();
             const tbody = document.getElementById("logs-tbody");
-            if (!logs || logs.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-sub);">Chưa có nhật ký kiểm toán.</td></tr>`;
+            if (!logs.length) {
+                tbody.innerHTML = '<tr><td colspan="5">Chưa có nhật ký kiểm toán.</td></tr>';
                 return;
             }
 
-            const actionLabels = new Map([
-                ["status_change:locked", "Khóa đăng nhập"],
-                ["status_change:active", "Mở khóa đăng nhập"],
-                ["admin_delete_user", "Xóa vĩnh viễn"],
-            ]);
-            tbody.innerHTML = logs.map(l => `
+            const labels = {
+                LOCK: "Khóa", UNLOCK: "Mở khóa", PROMOTE: "Nâng quyền", DEMOTE: "Hạ quyền",
+                SEND_RESET_PASS: "Gửi email đặt lại mật khẩu", DELETE: "Xóa mềm",
+                "status_change:locked": "Khóa", "status_change:active": "Mở khóa",
+                "role_change:admin": "Nâng quyền", "role_change:user": "Hạ quyền",
+                password_reset_trigger: "Gửi email đặt lại mật khẩu",
+                admin_trigger_password_reset: "Gửi email đặt lại mật khẩu",
+                admin_delete_user: "Xóa vĩnh viễn (trước đây)",
+                admin_change_own_password: "Đổi mật khẩu của mình",
+            };
+            tbody.innerHTML = logs.map(log => `
                 <tr>
-                    <td style="color: var(--text-sub);">${(l.created_at || "").replace("T", " ").substring(0, 19)}</td>
-                    <td style="font-family: monospace;">${(l.admin_id || "").substring(0, 8)}...</td>
-                    <td><span class="badge badge-admin">${escapeHtml(actionLabels.get(l.action) || l.action || "")}</span></td>
-                    <td style="font-family: monospace;">${(l.target_user_id || "").substring(0, 8)}...</td>
-                    <td>${escapeHtml(l.details || "")}</td>
+                    <td data-label="Thời gian">${escapeHtml(new Date(log.created_at).toLocaleString("vi-VN"))}</td>
+                    <td data-label="Người thao tác">${escapeHtml(log.admin_username || log.actor_id.slice(0, 8))}</td>
+                    <td data-label="Hành động"><span class="badge badge-admin">${escapeHtml(labels[log.action] || log.action)}</span></td>
+                    <td data-label="Tài khoản">${escapeHtml(log.target_username || log.target_id.slice(0, 8))}</td>
+                    <td data-label="Chi tiết" class="audit-detail wide-cell">${escapeHtml([log.reason || log.details, log.ip_address && `IP: ${log.ip_address}`].filter(Boolean).join("\n") || "—")}</td>
                 </tr>
             `).join("");
         }

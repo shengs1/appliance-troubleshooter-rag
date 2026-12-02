@@ -29,7 +29,6 @@ from fastapi.testclient import TestClient
 
 from rag_chatbot.auth import create_admin_user
 from rag_chatbot.database import (
-    count_active_admins,
     get_admin_stats,
     get_conversation_messages,
     get_db_connection,
@@ -50,26 +49,25 @@ def clean_test_isolation():
     clear_dev_emails()
 
 
-@pytest.fixture
-def admin_client() -> tuple[TestClient, dict[str, str]]:
-    """Fixture tao mot Admin hop le va tra ve client da dang nhap kem thong tin Admin."""
+def make_staff_client(*, super_admin=False):
     uid = uuid.uuid4().hex[:8]
     username = f"admin_{uid}"
     email = f"admin_{uid}@example.com"
     password = "AdminSecretPass123"
+    admin = create_admin_user(username, password, email, super_admin=super_admin)
+    staff = TestClient(app, client=("127.0.0.1", 50000))
+    assert staff.post("/auth/login", json={"username": username, "password": password}).status_code == 200
+    return staff, admin | {"password": password}
 
-    admin_info = create_admin_user(username=username, email=email, password=password)
 
-    c = TestClient(app)
-    login_res = c.post("/auth/login", json={"username": username, "password": password})
-    assert login_res.status_code == 200
+@pytest.fixture
+def admin_client():
+    return make_staff_client()
 
-    return c, {
-        "id": admin_info["id"],
-        "username": username,
-        "email": email,
-        "password": password,
-    }
+
+@pytest.fixture
+def super_admin_client():
+    return make_staff_client(super_admin=True)
 
 
 @pytest.fixture
@@ -212,10 +210,13 @@ def test_06_locking_user_revokes_session_and_blocks_login(admin_client, user_cli
     res_me_before = u_client.get("/auth/me")
     assert res_me_before.status_code == 200
 
+    endpoint = f"/admin/users/{user_info['id']}/status"
+    assert a_client.patch(endpoint, json={"status": "locked", "reason": "  "}).status_code == 400
+
     # Admin khoa tai khoan cua user
     lock_res = a_client.patch(
         f"/admin/users/{user_info['id']}/status",
-        json={"status": "locked"},
+        json={"status": "locked", "reason": "Test cho phép khóa"},
     )
     assert lock_res.status_code == 200
     assert lock_res.json()["status"] == "locked"
@@ -240,7 +241,7 @@ def test_07_unlocking_user_restores_login(admin_client, user_client):
     _, user_info = user_client
 
     # Khoa tai khoan
-    a_client.patch(f"/admin/users/{user_info['id']}/status", json={"status": "locked"})
+    a_client.patch(f"/admin/users/{user_info['id']}/status", json={"status": "locked", "reason": "Test cho phép khóa"})
 
     # Mo khoa tai khoan
     unlock_res = a_client.patch(f"/admin/users/{user_info['id']}/status", json={"status": "active"})
@@ -257,90 +258,60 @@ def test_07_unlocking_user_restores_login(admin_client, user_client):
     assert login_res.json()["user"]["status"] == "active"
 
 
-# 8. Thay doi vai tro nguoi dung (promote va demote)
-def test_08_admin_role_change_promote_and_demote(admin_client, user_client):
-    a_client, _ = admin_client
-    u_client, user_info = user_client
+def test_08_admin_role_change_promote_and_demote(admin_client, super_admin_client, user_client):
+    admin, admin_info = admin_client
+    operator, operator_info = super_admin_client
+    target, user = user_client
+    endpoint = f"/admin/users/{user['id']}/role"
+    password = operator_info["password"]
 
-    # User chua the truy cap admin
-    assert u_client.get("/admin/stats").status_code == 403
+    assert admin.patch(endpoint, json={"role": "admin", "current_password": admin_info["password"]}).status_code == 403
+    assert operator.patch(endpoint, json={"role": "super_admin", "current_password": password}).status_code == 400
+    assert operator.patch(endpoint, json={"role": "admin"}).status_code == 422
+    assert operator.patch(endpoint, json={"role": "admin", "current_password": "incorrect"}).status_code == 403
+    assert operator.patch(endpoint, json={"role": "admin", "current_password": password}).json()["role"] == "admin"
+    assert target.get("/auth/me").status_code == 401
 
-    # Admin nang quyen user thanh admin
-    promote_res = a_client.patch(
-        f"/admin/users/{user_info['id']}/role",
-        json={"role": "admin"},
-    )
-    assert promote_res.status_code == 200
-    assert promote_res.json()["role"] == "admin"
+    credentials = {"username": user["username"], "password": user["password"]}
+    assert target.post("/auth/login", json=credentials).status_code == 200
+    from chainlit.auth.jwt import create_jwt
+    from jwt import InvalidTokenError
+    from rag_chatbot.chainlit_app import auth_callback, decode_active_chainlit_jwt
 
-    # Sau khi nang quyen, user dang nhap lai va co the truy cap admin
-    fresh_client = TestClient(app)
-    fresh_client.post(
-        "/auth/login",
-        json={"username": user_info["username"], "password": user_info["password"]},
-    )
-    assert fresh_client.get("/admin/stats").status_code == 200
+    jwt = create_jwt(auth_callback(user["username"], user["password"]))
+    assert target.get("/admin/me").json()["role"] == "admin"
+    assert operator.patch(endpoint, json={"role": "user", "current_password": password}).json()["role"] == "user"
+    assert target.get("/auth/me").status_code == 401
+    with pytest.raises(InvalidTokenError):
+        decode_active_chainlit_jwt(jwt)
 
-    # Admin ha quyen xuong user
-    demote_res = a_client.patch(
-        f"/admin/users/{user_info['id']}/role",
-        json={"role": "user"},
-    )
-    assert demote_res.status_code == 200
-    assert demote_res.json()["role"] == "user"
-
-    # Dang nhap lai va kiem tra lai khong con quyen admin
-    fresh_client_2 = TestClient(app)
-    fresh_client_2.post(
-        "/auth/login",
-        json={"username": user_info["username"], "password": user_info["password"]},
-    )
-    assert fresh_client_2.get("/admin/stats").status_code == 403
+    assert target.post("/auth/login", json=credentials).status_code == 200
+    assert target.get("/admin/me").status_code == 403
+    audit = operator.get("/admin/audit-logs").json()
+    assert [entry["action"] for entry in audit if entry["target_id"] == user["id"]] == ["DEMOTE", "PROMOTE"]
 
 
-# 9. Co che bao ve: Admin khong the tu khoa hoac tu ha quyen chinh minh
-def test_09_safeguard_admin_cannot_self_lock_or_self_demote(admin_client):
-    a_client, admin_info = admin_client
-
-    # Tu khoa chinh minh
-    self_lock = a_client.patch(
-        f"/admin/users/{admin_info['id']}/status",
-        json={"status": "locked"},
-    )
-    assert self_lock.status_code == 400
-    assert "tự khóa" in self_lock.json()["detail"].lower()
-
-    # Tu ha quyen chinh minh
-    self_demote = a_client.patch(
-        f"/admin/users/{admin_info['id']}/role",
-        json={"role": "user"},
-    )
-    assert self_demote.status_code == 400
-    assert "tự hạ quyền" in self_demote.json()["detail"].lower()
+def assert_management_forbidden(operator, target_id, password):
+    endpoint = f"/admin/users/{target_id}"
+    assert operator.patch(endpoint + "/status", json={"status": "locked", "reason": "test"}).status_code == 403
+    assert operator.patch(endpoint + "/status", json={"status": "active"}).status_code == 403
+    assert operator.patch(endpoint + "/role", json={"role": "user", "current_password": password}).status_code == 403
+    assert operator.post(endpoint + "/password-reset").status_code == 403
+    assert operator.request("DELETE", endpoint, json={"current_password": password}).status_code == 403
+    assert get_latest_dev_email() is None
 
 
-# 10. Co che bao ve: Khong the khoa hoac ha quyen Admin duy nhat con hoat dong
-def test_10_safeguard_cannot_lock_or_demote_last_active_admin():
-    # Tao 1 database temp hoac kiem tra dem so admin
-    # Tao 2 admin, khoa 1 admin thi admin con lai la duy nhat active
-    uid1 = uuid.uuid4().hex[:8]
-    uid2 = uuid.uuid4().hex[:8]
-    adm1 = create_admin_user(username=f"adm1_{uid1}", email=f"adm1_{uid1}@test.vn", password="pass_admin_123")
-    adm2 = create_admin_user(username=f"adm2_{uid2}", email=f"adm2_{uid2}@test.vn", password="pass_admin_123")
+def test_09_no_admin_or_super_admin_can_manage_self(admin_client, super_admin_client):
+    for operator, info in (admin_client, super_admin_client):
+        assert_management_forbidden(operator, info["id"], info["password"])
 
-    c1 = TestClient(app)
-    c1.post("/auth/login", json={"username": adm1["username"], "password": "pass_admin_123"})
 
-    # Khoa adm2 qua c1
-    c1.patch(f"/admin/users/{adm2['id']}/status", json={"status": "locked"})
-
-    # Bay gio neu chi con 1 admin active trong he thong thi khong the khoa tiep
-    # Neu con admin khac tu truoc, dem so admin con active
-    active_count = count_active_admins()
-    if active_count == 1:
-        # Thu khoa admin duy nhat con lai se that bai
-        lock_attempt = c1.patch(f"/admin/users/{adm1['id']}/status", json={"status": "locked"})
-        assert lock_attempt.status_code == 400
+@pytest.mark.parametrize("operator_root,target_root", [(False, False), (False, True), (True, True)])
+def test_10_only_lower_role_accounts_can_be_managed(operator_root, target_root):
+    operator, info = make_staff_client(super_admin=operator_root)
+    target, target_info = make_staff_client(super_admin=target_root)
+    assert_management_forbidden(operator, target_info["id"], info["password"])
+    assert target.get("/admin/me").json()["role"] == target_info["role"]
 
 
 # 11. Admin kich hoat gui email dat lai mat khau cho nguoi dung
@@ -351,7 +322,7 @@ def test_11_admin_trigger_password_reset(admin_client, user_client):
     # Kich hoat gui reset
     res = a_client.post(f"/admin/users/{user_info['id']}/password-reset")
     assert res.status_code == 200
-    assert "đã gửi hướng dẫn" in res.json()["message"].lower()
+    assert "đã gửi" in res.json()["message"].lower()
 
     # Kiem tra email dev duoc tao
     email = get_latest_dev_email()
@@ -366,12 +337,13 @@ def test_11_admin_trigger_password_reset(admin_client, user_client):
             (user_info["id"],),
         ).fetchone()
         assert log is not None
-        assert log["action"] == "password_reset_trigger"
+        assert log["action"] == "SEND_RESET_PASS"
+        assert log["ip_address"] == "127.0.0.1"
 
 
 # 12. Cac endpoint giao dien Admin HTML cu da go bo va bao toan lich su tro chuyen
 @pytest.mark.parametrize("target_role", ["user", "admin"])
-def test_12_admin_chainlit_integration_and_history_preservation(admin_client, user_client, target_role):
+def test_12_admin_chainlit_integration_and_history_preservation(super_admin_client, user_client, target_role):
     # Kiem tra /admin-ui cu cua Gradio da duoc go bo khoi FastAPI (tra ve 404)
     res_admin_ui = client.get("/admin-ui")
     assert res_admin_ui.status_code == 404
@@ -380,7 +352,7 @@ def test_12_admin_chainlit_integration_and_history_preservation(admin_client, us
     from rag_chatbot.chainlit_app import check_admin_privilege
     from chainlit.user import User
 
-    a_client, admin_info = admin_client
+    a_client, admin_info = super_admin_client
     _, user_info = user_client
 
     admin_cl_user = User(identifier=admin_info["username"], metadata={"id": admin_info["id"], "role": "admin", "auth_version": 0})
@@ -391,7 +363,7 @@ def test_12_admin_chainlit_integration_and_history_preservation(admin_client, us
 
     user_id = user_info["id"]
     if target_role == "admin":
-        promoted = a_client.patch(f"/admin/users/{user_id}/role", json={"role": "admin"})
+        promoted = a_client.patch(f"/admin/users/{user_id}/role", json={"role": "admin", "current_password": admin_info["password"]})
         assert promoted.status_code == 200
 
     # Tao lich su hoi thoai cho user
@@ -406,7 +378,7 @@ def test_12_admin_chainlit_integration_and_history_preservation(admin_client, us
     assert len(messages) == 2
 
     for new_status in ("locked", "active"):
-        response = a_client.patch(f"/admin/users/{user_id}/status", json={"status": new_status})
+        response = a_client.patch(f"/admin/users/{user_id}/status", json={"status": new_status, "reason": "Lý do thử khóa" if new_status == "locked" else None})
         assert response.status_code == 200
         account = a_client.get(f"/admin/users/{user_id}").json()
         assert account["id"] == user_id
@@ -416,9 +388,11 @@ def test_12_admin_chainlit_integration_and_history_preservation(admin_client, us
         assert get_conversation_messages(conv_id) == messages
 
     audit = a_client.get("/admin/audit-logs").json()
-    actions = [item["action"] for item in audit if item["target_user_id"] == user_id]
-    assert actions[:2] == ["status_change:active", "status_change:locked"]
-    assert "admin_delete_user" not in actions
+    relevant = [item for item in audit if item["target_id"] == user_id]
+    assert [item["action"] for item in relevant[:2]] == ["UNLOCK", "LOCK"]
+    assert relevant[1]["reason"] == "Lý do thử khóa"
+    assert relevant[1]["actor_id"] == admin_info["id"]
+    assert relevant[1]["ip_address"] == "127.0.0.1"
 
 
 def test_13_admin_bridge_token_and_logout_revocation(admin_client, user_client):
@@ -455,93 +429,48 @@ def test_13_admin_bridge_token_and_logout_revocation(admin_client, user_client):
     assert revoked_res.status_code == 401
 
 
-def test_14_admin_delete_user_success_and_safeguards(admin_client, user_client):
-    """Kiem tra Admin xoa tai khoan nguoi dung, cac rang buoc bao ve va cleanup du lieu lien quan."""
-    a_client, admin_info = admin_client
-    u_client, user_info = user_client
+@pytest.mark.parametrize("target_is_admin", [False, True])
+def test_14_soft_delete_keeps_the_account_history_and_audit(admin_client, super_admin_client, user_client, target_is_admin):
+    operator, info = super_admin_client if target_is_admin else admin_client
+    target, user = make_staff_client() if target_is_admin else user_client
+    endpoint = f"/admin/users/{user['id']}"
+    turn = save_chat_turn(user["id"], "Câu hỏi", "Câu trả lời")
+    history = get_conversation_messages(turn["conversation_id"])
+    from rag_chatbot.database import create_password_reset_token, get_valid_password_reset_token
 
-    # 1. Tao hoi thoai va tin nhan cho user
-    turn = save_chat_turn(
-        user_id=user_info["id"],
-        question="May giat Toshiba loi E2",
-        answer="Loi cong tac cua hoac nap chua dong kin.",
-    )
-    conv_id = turn["conversation_id"]
-
-    # 2. Admin khong the tu xoa chinh minh (phai tra ve 400)
-    self_del = a_client.delete(f"/admin/users/{admin_info['id']}")
-    assert self_del.status_code == 400
-    assert "Không thể tự xóa" in self_del.json()["detail"]
-
-    # 3. Admin xoa tai khoan user thanh cong
-    del_res = a_client.delete(f"/admin/users/{user_info['id']}")
-    assert del_res.status_code == 200
-    assert "thành công" in del_res.json()["message"]
-
-    # 4. Kiem tra user da bi xoa khoi he thong
-    get_res = a_client.get(f"/admin/users/{user_info['id']}")
-    assert get_res.status_code == 404
-
-    # 5. Kiem tra conversations va messages lien quan da duoc don sach
-    convs = get_user_conversations(user_info["id"])
-    assert len(convs) == 0
-
-    msgs = get_conversation_messages(conv_id)
-    assert len(msgs) == 0
-
-    # 6. User da bi xoa khong the tiep tuc dang nhap
-    login_res = client.post("/auth/login", json={
-        "username": user_info["username"],
-        "password": "UserPass123!",
-    })
-    assert login_res.status_code in [400, 401]
+    reset_token, _ = create_password_reset_token(user["id"])
+    assert operator.delete(endpoint).status_code == 422
+    assert operator.request("DELETE", endpoint, json={"current_password": "incorrect"}).status_code == 403
+    assert operator.request("DELETE", endpoint, json={"current_password": info["password"]}).status_code == 200
+    assert operator.get(endpoint).status_code == 404
+    assert operator.get("/admin/users", params={"search": user["username"]}).json()["total"] == 0
+    assert target.get("/auth/me").status_code == 401
+    assert target.post("/auth/login", json={"username": user["username"], "password": user["password"]}).status_code == 401
+    assert get_valid_password_reset_token(reset_token) is None
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT deleted_at FROM users WHERE id = ?", (user["id"],)).fetchone()
+        assert row["deleted_at"]
+    assert get_conversation_messages(turn["conversation_id"]) == history
+    logs = operator.get("/admin/audit-logs").json()
+    action = next(log for log in logs if log["target_id"] == user["id"])
+    assert action["action"] == "DELETE"
+    assert action["actor_id"] == info["id"] and action["ip_address"] == "127.0.0.1"
 
 
-def test_15_admin_delete_user_permissions(admin_client, user_client):
-    """Kiem tra phan quyen khi goi endpoint DELETE /admin/users/{id}."""
-    a_client, admin_info = admin_client
-    u_client, user_info = user_client
-
-    # 1. Khach chua dang nhap goi DELETE bi tu choi 401
-    unauth_res = client.delete(f"/admin/users/{user_info['id']}")
-    assert unauth_res.status_code == 401
-
-    # 2. User thuong goi DELETE bi tu choi 403
-    forbidden_res = u_client.delete(f"/admin/users/{user_info['id']}")
-    assert forbidden_res.status_code == 403
+def test_15_delete_requires_a_staff_session(user_client):
+    user, info = user_client
+    endpoint = f"/admin/users/{info['id']}"
+    body = {"current_password": info["password"]}
+    assert client.request("DELETE", endpoint, json=body).status_code == 401
+    assert user.request("DELETE", endpoint, json=body).status_code == 403
 
 
-def test_16_admin_delete_admin_requires_security_password(admin_client):
-    """Kiem tra khi xoa tai khoan Admin, bat buoc phai nhap dung mat khau bao mat của người đang thao tác."""
-    a_client, admin_info = admin_client
-
-    # Tao tai khoan admin thu 2
-    uid = uuid.uuid4().hex[:6]
-    admin2_info = create_admin_user(
-        username=f"admin2_{uid}",
-        email=f"admin2_{uid}@example.com",
-        password="AdminPass123!",
-    )
-    admin2_id = admin2_info["id"]
-
-    # 1. Xoa admin ma khong truyen mat khau bao mat -> 400 Bad Request
-    no_pass_res = a_client.delete(f"/admin/users/{admin2_id}")
-    assert no_pass_res.status_code == 400
-    assert "mật khẩu hiện tại" in no_pass_res.json()["detail"]
-
-    # 2. Xoa admin voi mat khau sai -> 400 Bad Request
-    wrong_pass_res = a_client.request("DELETE", f"/admin/users/{admin2_id}", json={"current_password": "wrong-test-password"})
-    assert wrong_pass_res.status_code == 400
-    assert "mật khẩu hiện tại" in wrong_pass_res.json()["detail"]
-
-    # 3. Xoa admin voi mat khau dung của người đang thao tác -> 200 OK
-    ok_res = a_client.request("DELETE", f"/admin/users/{admin2_id}", json={"current_password": admin_info["password"]})
-    assert ok_res.status_code == 200
-    assert "thành công" in ok_res.json()["message"]
-
-    # 4. Kiem tra admin2 da bi xoa khoi he thong
-    get_res = a_client.get(f"/admin/users/{admin2_id}")
-    assert get_res.status_code == 404
-
-
-
+def test_admin_cannot_replace_own_password_without_current_password(admin_client):
+    operator, info = admin_client
+    endpoint = "/admin/change-password"
+    payload = {"new_password": "replacement-password"}
+    assert operator.post(endpoint, json=payload).status_code == 422
+    assert operator.post(endpoint, json=payload | {"current_password": "incorrect"}).status_code == 403
+    assert operator.post(endpoint, json=payload | {"current_password": info["password"]}).status_code == 200
+    assert operator.get("/auth/me").status_code == 401
+    assert operator.post("/auth/login", json={"username": info["username"], "password": payload["new_password"]}).status_code == 200

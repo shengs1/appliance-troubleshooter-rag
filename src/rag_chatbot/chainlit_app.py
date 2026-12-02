@@ -12,6 +12,7 @@ Tich hop:
 from __future__ import annotations
 
 import asyncio
+from functools import wraps
 import os
 from typing import Any, Optional
 import logging
@@ -41,23 +42,17 @@ elif len(settings.chainlit_auth_secret) < 32:
     raise RuntimeError("CHAINLIT_AUTH_SECRET phải có ít nhất 32 ký tự.")
 
 import chainlit as cl
+from chainlit.session import WebsocketSession
 from chainlit.types import DeleteFeedbackRequest, UpdateFeedbackRequest
 from chainlit.user import User
 from fastapi import HTTPException
 
-from rag_chatbot.auth import authenticate_user, create_user_session, request_password_reset
+from rag_chatbot.auth import authenticate_user, create_user_session
 from rag_chatbot.chainlit_data_layer import SQLiteDataLayer
 from rag_chatbot.database import (
+    ADMIN_ROLES,
     init_db,
-    count_active_admins,
-    get_admin_audit_logs,
-    get_admin_stats,
-    get_admin_users,
     get_user_by_id,
-    get_user_by_username,
-    record_admin_audit_log,
-    update_user_role,
-    update_user_status,
 )
 from rag_chatbot.rag import generate_rag_answer, has_verified_answer
 from rag_chatbot.retrieval import extract_matching_sources
@@ -65,6 +60,7 @@ from rag_chatbot.retrieval import extract_matching_sources
 # Patch Chainlit's avatar endpoint to support Vietnamese author names safely
 import chainlit.server as cl_server
 import chainlit.auth as cl_auth
+from chainlit.socket import sio
 from chainlit.auth.jwt import decode_jwt
 from jwt import InvalidTokenError
 
@@ -96,6 +92,23 @@ def decode_active_chainlit_jwt(token: str) -> User:
 # Both the authenticated dependencies and the JWT login route must reject revoked sessions.
 cl_auth.decode_jwt = decode_active_chainlit_jwt
 cl_server.decode_jwt = decode_active_chainlit_jwt
+
+
+def require_active_socket(handler):
+    @wraps(handler)
+    async def guarded(sid, *args):
+        session = WebsocketSession.get(sid)
+        if not session or not get_active_chainlit_user(session.user):
+            await sio.disconnect(sid)
+            return
+        return await handler(sid, *args)
+    return guarded
+
+
+# Socket da mo cung kiem tra phien truoc moi thao tac.
+for _event, _handler in list(sio.handlers["/"].items()):
+    if _event not in {"connect", "disconnect"}:
+        sio.on(_event, handler=require_active_socket(_handler))
 
 from starlette.responses import FileResponse
 from pathlib import Path
@@ -132,7 +145,7 @@ async def cl_admin_bridge_token(current_user: cl_server.UserParam):
         from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Yêu cầu quyền Quản trị viên")
 
-    raw_token, _ = create_user_session(user_id=admin_user["id"])
+    raw_token, _ = create_user_session(user_id=admin_user["id"], expected_version=admin_user["auth_version"])
     return {"token": raw_token}
 
 
@@ -221,7 +234,7 @@ def auth_callback(username: str, password: str) -> Optional[User]:
 def check_admin_privilege(user: Optional[User]) -> dict[str, Any] | None:
     """Xac thuc quyen Quản trị viên truc tiep tu CSDL backend (khong tin cay cache browser)."""
     account = get_active_chainlit_user(user)
-    return account if account and account["role"] == "admin" else None
+    return account if account and account["role"] in ADMIN_ROLES else None
 
 
 # ==============================================================================
@@ -427,6 +440,9 @@ async def on_message(message: cl.Message):
         except (asyncio.CancelledError, Exception):
             pass
 
+    if not get_active_chainlit_user(current_user):
+        return
+
     raw_answer = rag_result.get("answer", "")
     retrieved_docs = rag_result.get("retrieved_documents", [])
 
@@ -469,265 +485,19 @@ async def on_message(message: cl.Message):
 # 6. Giao dien va Action Callbacks Quan tri Admin trong Chainlit
 # ==============================================================================
 
-async def render_admin_dashboard(admin_user: dict[str, Any]):
-    """Cung cap lien ket dieu huong truc tiep toi Trang Dashboard Quan tri Admin rieng."""
-    # Sinh session token an toan cho phien quan tri
-    raw_token, _ = create_user_session(user_id=admin_user["id"])
-
-    admin_nav_msg = (
-        f"### 🛡️ Bảng điều khiển Quản trị viên\n\n"
-        f"Xin chào Quản trị viên **{admin_user['username']}**!\n\n"
-        f"Bảng điều khiển quản trị hệ thống được mở trong một trang riêng biệt nhằm bảo đảm tính trực quan, "
-        f"đầy đủ công cụ quản trị và an toàn bảo mật:\n\n"
-        f"👉 [**Mở Bảng Điều Khiển Quản Trị (Admin Dashboard)**](/public/admin.html#token={raw_token})\n\n"
-        f"*(Phiên quản trị viên đã được xác thực an toàn. Bạn có thể xem số liệu thống kê, quản lý người dùng, "
-        f"khóa/mở khóa tài khoản, phân quyền và tra cứu nhật ký kiểm toán tại trang riêng này).* "
-    )
-
-    await cl.Message(content=admin_nav_msg).send()
-
-
 @cl.action_callback("admin_open_panel")
-async def on_admin_open_panel(action: cl.Action):
-    """Callback mo Bang dieu khien Admin."""
-    current_user: Optional[User] = cl.user_session.get("user")
-    admin_user = check_admin_privilege(current_user)
-    if not admin_user:
-        await cl.Message(content="⛔ Thao tác bị từ chối: Yêu cầu quyền Admin.").send()
-        return
-    await render_admin_dashboard(admin_user)
-
-
 @cl.action_callback("admin_refresh_dashboard")
-async def on_admin_refresh_dashboard(action: cl.Action):
-    """Callback lam moi Bang dieu khien Admin."""
-    current_user: Optional[User] = cl.user_session.get("user")
-    admin_user = check_admin_privilege(current_user)
-    if not admin_user:
-        await cl.Message(content="⛔ Thao tác bị từ chối: Yêu cầu quyền Admin.").send()
-        return
-    await render_admin_dashboard(admin_user)
-
-
 @cl.action_callback("admin_list_users")
-async def on_admin_list_users(action: cl.Action):
-    """Hien thi danh sach nguoi dung phan trang kem cac action buttons truc tiep."""
-    current_user: Optional[User] = cl.user_session.get("user")
-    admin_user = check_admin_privilege(current_user)
-    if not admin_user:
-        await cl.Message(content="⛔ Thao tác bị từ chối: Yêu cầu quyền Admin.").send()
-        return
-
-    page = action.payload.get("page", 1)
-    page_size = 5
-    users, total = get_admin_users(page=page, page_size=page_size)
-    total_pages = max(1, (total + page_size - 1) // page_size)
-
-    lines = [
-        f"### 👥 Danh sách người dùng (Trang {page}/{total_pages} - Tổng: {total})\n",
-        "| Tên đăng nhập | Email | Vai trò | Trạng thái | Lần đăng nhập cuối |",
-        "| :--- | :--- | :--- | :--- | :--- |",
-    ]
-
-    action_buttons = []
-    for u in users:
-        status_icon = "🟢 Hoạt động" if u["status"] == "active" else "🔴 ĐÃ KHÓA"
-        role_badge = "🛡️ Admin" if u["role"] == "admin" else "👤 User"
-        last_login = u["last_login_at"][:19].replace("T", " ") if u.get("last_login_at") else "Chưa có"
-        lines.append(f"| **{u['username']}** | {u['email']} | {role_badge} | {status_icon} | {last_login} |")
-
-        # Tao Action Button cho tung user
-        is_self = (u["id"] == admin_user["id"])
-        
-        # 1. Khoa / Mo khoa
-        if u["status"] == "active":
-            if not is_self:
-                action_buttons.append(
-                    cl.Action(
-                        name="admin_toggle_status",
-                        payload={"user_id": u["id"], "username": u["username"], "new_status": "locked", "page": page},
-                        label=f"🔒 Khóa: {u['username']}",
-                    )
-                )
-        else:
-            action_buttons.append(
-                cl.Action(
-                    name="admin_toggle_status",
-                    payload={"user_id": u["id"], "username": u["username"], "new_status": "active", "page": page},
-                    label=f"🔓 Mở khóa: {u['username']}",
-                )
-            )
-
-        # 2. Nang quyen / Ha quyen
-        if u["role"] == "user":
-            action_buttons.append(
-                cl.Action(
-                    name="admin_toggle_role",
-                    payload={"user_id": u["id"], "username": u["username"], "new_role": "admin", "page": page},
-                    label=f"⭐ Lên Admin: {u['username']}",
-                )
-            )
-        elif u["role"] == "admin" and not is_self:
-            action_buttons.append(
-                cl.Action(
-                    name="admin_toggle_role",
-                    payload={"user_id": u["id"], "username": u["username"], "new_role": "user", "page": page},
-                    label=f"👤 Hạ User: {u['username']}",
-                )
-            )
-
-        # 3. Gui link reset mat khau qua email
-        if u.get("email"):
-            action_buttons.append(
-                cl.Action(
-                    name="admin_trigger_reset",
-                    payload={"user_id": u["id"], "username": u["username"], "email": u["email"]},
-                    label=f"🔑 Gửi Reset: {u['username']}",
-                )
-            )
-
-    # Nut phan trang
-    if page > 1:
-        action_buttons.append(
-            cl.Action(name="admin_list_users", payload={"page": page - 1}, label="⬅️ Trang trước")
-        )
-    if page < total_pages:
-        action_buttons.append(
-            cl.Action(name="admin_list_users", payload={"page": page + 1}, label="Trang sau ➡️")
-        )
-
-    action_buttons.append(
-        cl.Action(name="admin_refresh_dashboard", payload={}, label="🔙 Về Bảng điều khiển")
-    )
-
-    await cl.Message(content="\n".join(lines), actions=action_buttons).send()
-
-
 @cl.action_callback("admin_toggle_status")
-async def on_admin_toggle_status(action: cl.Action):
-    """Callback xu ly khoa hoac mo khoa tai khoan."""
-    current_user: Optional[User] = cl.user_session.get("user")
-    admin_user = check_admin_privilege(current_user)
-    if not admin_user:
-        await cl.Message(content="⛔ Thao tác bị từ chối: Yêu cầu quyền Admin.").send()
-        return
-
-    user_id = action.payload.get("user_id")
-    target_username = action.payload.get("username", user_id)
-    new_status = action.payload.get("new_status")
-    page = action.payload.get("page", 1)
-
-    try:
-        update_user_status(target_user_id=user_id, new_status=new_status, admin_id=admin_user["id"])
-        status_text = "MỞ KHÓA" if new_status == "active" else "KHÓA"
-        await cl.Message(
-            content=f"✅ **Thành công:** Đã {status_text} tài khoản **{target_username}**."
-        ).send()
-        # Cap nhat lai danh sach
-        await on_admin_list_users(cl.Action(name="admin_list_users", payload={"page": page}))
-    except ValueError as err:
-        await cl.Message(content=f"❌ **Lỗi:** {err}").send()
-
-
 @cl.action_callback("admin_toggle_role")
-async def on_admin_toggle_role(action: cl.Action):
-    """Callback xu ly nang quyen hoac ha quyen nguoi dung."""
-    current_user: Optional[User] = cl.user_session.get("user")
-    admin_user = check_admin_privilege(current_user)
-    if not admin_user:
-        await cl.Message(content="⛔ Thao tác bị từ chối: Yêu cầu quyền Admin.").send()
-        return
-
-    user_id = action.payload.get("user_id")
-    target_username = action.payload.get("username", user_id)
-    new_role = action.payload.get("new_role")
-    page = action.payload.get("page", 1)
-
-    try:
-        update_user_role(target_user_id=user_id, new_role=new_role, admin_id=admin_user["id"])
-        role_text = "Quản trị viên (Admin)" if new_role == "admin" else "Người dùng thông thường (User)"
-        await cl.Message(
-            content=f"✅ **Thành công:** Đã cập nhật vai trò của **{target_username}** thành **{role_text}**."
-        ).send()
-        await on_admin_list_users(cl.Action(name="admin_list_users", payload={"page": page}))
-    except ValueError as err:
-        await cl.Message(content=f"❌ **Lỗi:** {err}").send()
-
-
 @cl.action_callback("admin_trigger_reset")
-async def on_admin_trigger_reset(action: cl.Action):
-    """Callback yeu cau gui link reset mat khau qua email (tuyet doi khong tra token trong chat)."""
-    current_user: Optional[User] = cl.user_session.get("user")
-    admin_user = check_admin_privilege(current_user)
-    if not admin_user:
-        await cl.Message(content="⛔ Thao tác bị từ chối: Yêu cầu quyền Admin.").send()
-        return
-
-    user_id = action.payload.get("user_id")
-    target = get_user_by_id(user_id) if user_id else None
-    if not target:
-        await cl.Message(content="Không tìm thấy tài khoản.").send()
-        return
-    target_username = target["username"]
-    target_email = target["email"]
-
-    if not target_email:
-        await cl.Message(content=f"❌ Tài khoản **{target_username}** chưa có địa chỉ email.").send()
-        return
-
-    # Gui yeu cau quen mat khau an toan qua SMTP service
-    success, msg = request_password_reset(email=target_email, report_delivery=True)
-    if not success:
-        await cl.Message(content=msg).send()
-        return
-
-    record_admin_audit_log(
-        admin_id=admin_user["id"],
-        action="admin_trigger_password_reset",
-        target_user_id=user_id,
-        details=f"Admin kích hoạt gửi email khôi phục mật khẩu tới {target_email}",
-    )
-
-    await cl.Message(
-        content=f"📧 **Đã kích hoạt khôi phục mật khẩu:** Hệ thống đã gửi email hướng dẫn tới **{target_email}** an toàn.\n\n"
-                f"*(Bảo mật: Mật khẩu mới và token không được hiển thị trong cuộc trò chuyện)*."
-    ).send()
-
-
 @cl.action_callback("admin_view_audit_logs")
-async def on_admin_view_audit_logs(action: cl.Action):
-    """Hien thi nhat ky kiem toan cac thao tac quan tri gan nhat."""
-    current_user: Optional[User] = cl.user_session.get("user")
-    admin_user = check_admin_privilege(current_user)
-    if not admin_user:
-        await cl.Message(content="⛔ Thao tác bị từ chối: Yêu cầu quyền Admin.").send()
-        return
-
-    limit = action.payload.get("limit", 10)
-    logs = get_admin_audit_logs(limit=limit)
-
-    if not logs:
-        await cl.Message(content="ℹ️ Chưa có nhật ký thao tác quản trị nào được ghi nhận.").send()
-        return
-
-    lines = [
-        f"### 📜 Nhật ký kiểm toán thao tác Quản trị ({len(logs)} thao tác gần nhất)\n",
-        "| Thời gian | Admin | Hành động | Target User ID | Chi tiết thao tác |",
-        "| :--- | :--- | :--- | :--- | :--- |",
-    ]
-
-    for log in logs:
-        time_str = log["created_at"][:19].replace("T", " ")
-        admin_name = log.get("admin_username") or log["admin_id"][:8]
-        target_id = (log.get("target_user_id") or "N/A")[:8]
-        lines.append(f"| {time_str} | **{admin_name}** | `{log['action']}` | `{target_id}` | {log.get('details', '')} |")
-
-    actions = [
-        cl.Action(name="admin_list_users", payload={"page": 1}, label="👥 Quản lý người dùng"),
-        cl.Action(name="admin_refresh_dashboard", payload={}, label="🔙 Về Bảng điều khiển"),
-    ]
-
-    await cl.Message(content="\n".join(lines), actions=actions).send()
+async def redirect_legacy_admin_action(action: cl.Action):
+    """Cuoc chat cu van co the chua nut quan tri tu phien ban truoc."""
+    if check_admin_privilege(cl.user_session.get("user")):
+        await cl.Message(content="Vui lòng mở **Quản trị** trên thanh tiêu đề để tiếp tục.").send()
+    else:
+        await cl.Message(content="Bạn cần quyền quản trị để thực hiện thao tác này.").send()
 
 
 # Alias ham de tuong thich test suite

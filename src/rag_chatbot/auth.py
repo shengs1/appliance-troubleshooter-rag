@@ -23,12 +23,14 @@ from fastapi import Depends, Header, HTTPException, Request, status
 
 from rag_chatbot.config import get_settings
 from rag_chatbot.database import (
+    ADMIN_ROLES,
     check_and_record_rate_limit,
     check_rate_limit_cooldown,
     create_password_reset_token,
     get_db_connection,
     get_user_by_email,
     get_valid_password_reset_token,
+    revoke_account_access,
     update_user_password,
 )
 from rag_chatbot.email_service import build_reset_password_url, send_password_reset_email
@@ -171,6 +173,8 @@ def create_admin_user(
     password: str,
     email: str,
     db_path: str | None = None,
+    *,
+    super_admin: bool = False,
 ) -> dict[str, Any]:
     """Tao tai khoan Admin hoac nang quyen mot tai khoan thanh Admin an toan (dung cho bootstrap script)."""
     clean_u = username.strip()
@@ -186,33 +190,38 @@ def create_admin_user(
     now_str = datetime.now(timezone.utc).isoformat()
 
     with get_db_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE;")
         cursor = conn.cursor()
-        existing = cursor.execute(
-            "SELECT id FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?);",
+        matches = cursor.execute(
+            "SELECT id, role, deleted_at FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?);",
             (clean_u, clean_e),
-        ).fetchone()
+        ).fetchall()
+        if len(matches) > 1:
+            raise ValueError("Tên đăng nhập và email đang thuộc hai tài khoản khác nhau.")
+        existing = matches[0] if matches else None
+        if existing and existing["deleted_at"] is not None:
+            raise ValueError("Tài khoản đã bị xóa mềm.")
+        role = "super_admin" if super_admin or (existing and existing["role"] == "super_admin") else "admin"
 
         if existing:
             user_id = existing["id"]
             cursor.execute(
                 """
                 UPDATE users
-                SET role = 'admin', status = 'active', password_hash = ?, email = ?, username = ?,
-                    auth_version = auth_version + 1
+                SET role = ?, status = 'active', password_hash = ?, email = ?, username = ?
                 WHERE id = ?;
                 """,
-                (password_hash, clean_e, clean_u, user_id),
+                (role, password_hash, clean_e, clean_u, user_id),
             )
-            cursor.execute("DELETE FROM sessions WHERE user_id = ?;", (user_id,))
-            cursor.execute("DELETE FROM password_reset_tokens WHERE user_id = ?;", (user_id,))
+            revoke_account_access(conn, user_id)
         else:
             user_id = str(uuid.uuid4())
             cursor.execute(
                 """
                 INSERT INTO users (id, username, email, password_hash, role, status, created_at, last_login_at)
-                VALUES (?, ?, ?, ?, 'admin', 'active', ?, NULL);
+                VALUES (?, ?, ?, ?, ?, 'active', ?, NULL);
                 """,
-                (user_id, clean_u, clean_e, password_hash, now_str),
+                (user_id, clean_u, clean_e, password_hash, role, now_str),
             )
         conn.commit()
 
@@ -220,7 +229,7 @@ def create_admin_user(
         "id": user_id,
         "username": clean_u,
         "email": clean_e,
-        "role": "admin",
+        "role": role,
         "status": "active",
     }
 
@@ -236,7 +245,7 @@ def authenticate_user(username: str, password: str, db_path: str | None = None) 
             """
             SELECT id, username, email, role, status, password_hash, auth_version, created_at, last_login_at
             FROM users
-            WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?);
+            WHERE (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)) AND deleted_at IS NULL;
             """,
             (clean_username, clean_username),
         ).fetchone()
@@ -248,7 +257,7 @@ def authenticate_user(username: str, password: str, db_path: str | None = None) 
             return None
 
         # Kiem tra tai khoan bi khoa
-        if row["status"] == "locked":
+        if row["status"] != "active":
             raise ValueError("Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.")
 
         now_str = datetime.now(timezone.utc).isoformat()
@@ -282,6 +291,9 @@ def request_password_reset(
     db_path: str | None = None,
     *,
     report_delivery: bool = False,
+    admin_id: str | None = None,
+    actor_version: int | None = None,
+    target_user_id: str | None = None,
 ) -> tuple[bool, str]:
     """Xu ly yeu cau dat lai mat khau qua email.
     
@@ -321,13 +333,18 @@ def request_password_reset(
 
     # 5. Tim nguoi dung theo email
     user = get_user_by_email(clean_email, db_path=db_path)
-    if not user or user["status"] != "active":
+    if not user or user["status"] != "active" or (target_user_id is not None and user["id"] != target_user_id):
         if report_delivery:
             return False, "Tài khoản chưa sẵn sàng để nhận email khôi phục."
         return True, generic_success_msg
 
     # 6. Sinh token va gui email
-    raw_token, _ = create_password_reset_token(user["id"], db_path=db_path)
+    try:
+        raw_token, _ = create_password_reset_token(
+            user["id"], db_path=db_path, admin_id=admin_id, actor_version=actor_version,
+        )
+    except ValueError as exc:
+        return (False, str(exc)) if report_delivery else (True, generic_success_msg)
     reset_url = build_reset_password_url(raw_token)
     if not send_password_reset_email(clean_email, reset_url, raw_token, db_path=db_path):
         with get_db_connection(db_path) as conn:
@@ -378,7 +395,9 @@ def reset_password_with_token(
     return True, "Đặt lại mật khẩu thành công. Vui lòng đăng nhập bằng mật khẩu mới."
 
 
-def create_user_session(user_id: str, db_path: str | None = None) -> tuple[str, str]:
+def create_user_session(
+    user_id: str, db_path: str | None = None, *, expected_version: int | None = None
+) -> tuple[str, str]:
     """Tao phien dang nhap moi cho nguoi dung va luu token da hash vao CSDL."""
     settings = get_settings()
     expire_days = getattr(settings, "session_expire_days", 7)
@@ -394,14 +413,17 @@ def create_user_session(user_id: str, db_path: str | None = None) -> tuple[str, 
     expires_str = expires_at.isoformat()
 
     with get_db_connection(db_path) as conn:
-        conn.execute(
+        session = conn.execute(
             """
             INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at)
-            VALUES (?, ?, ?, ?, ?);
+            SELECT ?, id, ?, ?, ? FROM users
+            WHERE id = ? AND deleted_at IS NULL AND status = 'active'
+              AND (? IS NULL OR auth_version = ?);
             """,
-            (session_id, user_id, token_hash, now_str, expires_str),
+            (session_id, token_hash, now_str, expires_str, user_id, expected_version, expected_version),
         )
-        conn.commit()
+        if session.rowcount != 1:
+            raise HTTPException(401, detail="Phiên đăng nhập không còn hiệu lực.")
 
     return raw_token, expires_str
 
@@ -415,7 +437,8 @@ def get_user_from_token(raw_token: str, db_path: str | None = None) -> dict[str,
     with get_db_connection(db_path) as conn:
         row = conn.execute(
             """
-            SELECT u.id, u.username, u.email, u.role, u.status, u.created_at, u.last_login_at, s.id AS session_id, s.expires_at
+            SELECT u.id, u.username, u.email, u.role, u.status, u.auth_version, u.deleted_at,
+                   u.created_at, u.last_login_at, s.id AS session_id, s.expires_at
             FROM sessions s
             JOIN users u ON s.user_id = u.id
             WHERE s.token_hash = ?;
@@ -427,7 +450,7 @@ def get_user_from_token(raw_token: str, db_path: str | None = None) -> dict[str,
             return None
 
         # Kiem tra neu tai khoan da bi khoa: lap tuc xoa phien va tu choi
-        if row["status"] == "locked":
+        if row["status"] != "active" or row["deleted_at"] is not None:
             conn.execute("DELETE FROM sessions WHERE id = ?;", (row["session_id"],))
             conn.commit()
             return None
@@ -445,6 +468,7 @@ def get_user_from_token(raw_token: str, db_path: str | None = None) -> dict[str,
             "email": row["email"],
             "role": row["role"],
             "status": row["status"],
+            "auth_version": row["auth_version"],
             "created_at": row["created_at"],
             "last_login_at": row["last_login_at"],
         }
@@ -465,9 +489,11 @@ def get_current_user_optional(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any] | None:
     """FastAPI dependency: Lay thong tin user dang dang nhap (neu co), ho tro ca Cookie va Header Bearer."""
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    if not token and authorization and authorization.startswith("Bearer "):
-        token = authorization.split("Bearer ", 1)[1].strip()
+    token = (
+        authorization.split("Bearer ", 1)[1].strip()
+        if authorization and authorization.startswith("Bearer ")
+        else request.cookies.get(SESSION_COOKIE_NAME)
+    )
 
     if not token:
         return None
@@ -496,7 +522,7 @@ def require_admin(
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     """FastAPI dependency: Bat buoc phai co role=admin."""
-    if current_user.get("role") != "admin":
+    if current_user.get("role") not in ADMIN_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Truy cập bị từ chối: Yêu cầu quyền Quản trị viên (Admin).",

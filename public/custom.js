@@ -5,6 +5,7 @@
     console.log("Trợ Lý Sự Cố Thiết Bị Điện Gia Dụng - Frontend initialized.");
 
     let currentUserChecked = false;
+    let currentUserChecking = false;
     let currentUserRole = null;
 
     // 1. Chặn hoàn toàn việc kéo thả file vào trình duyệt (Disable File Upload completely)
@@ -131,24 +132,48 @@
 
     // 4. Lấy thông tin user hiện tại và hiển thị nút Quản trị trên Header nếu là Admin
     async function checkCurrentUser() {
-        if (currentUserChecked) return;
+        if (currentUserChecked || currentUserChecking) return;
+        currentUserChecking = true;
         try {
             const res = await fetch("/user");
             if (res.ok) {
                 const user = await res.json();
                 currentUserChecked = true;
-                if (user && user.metadata && user.metadata.role === "admin") {
-                    currentUserRole = "admin";
-                    injectAdminHeaderButton();
-                }
+                currentUserRole = user?.metadata?.role || "";
+                if (currentUserRole) window.setTimeout(checkSession, 5000);
+                injectAdminHeaderButton();
             }
         } catch (e) {
             // Chưa đăng nhập hoặc trang tĩnh
+        } finally {
+            currentUserChecking = false;
         }
     }
 
+    async function checkSession() {
+        try {
+            const res = await fetch("/user", { cache: "no-store" });
+            if (res.ok) {
+                const role = (await res.json())?.metadata?.role || "";
+                if (role !== currentUserRole) {
+                    currentUserRole = role;
+                    document.getElementById("dhv-admin-header-btn")?.remove();
+                    injectAdminHeaderButton();
+                }
+            }
+            if ((res.status === 401 || res.status === 403) && document.getElementById("user-nav-button")) {
+                await fetch("/logout", { method: "POST" });
+                window.location.replace("/login");
+                return;
+            }
+        } catch (error) {
+            // Thu lai khi ket noi tro lai.
+        }
+        window.setTimeout(checkSession, 5000);
+    }
+
     function injectAdminHeaderButton() {
-        if (currentUserRole !== "admin") return;
+        if (!["admin", "super_admin"].includes(currentUserRole)) return;
         if (document.getElementById("dhv-admin-header-btn")) return;
 
         // Tìm vị trí header actions: trước #theme-toggle hoặc trước #user-nav-button
@@ -200,7 +225,7 @@
         translateWatermarkAndLabels();
         if (!currentUserChecked) {
             checkCurrentUser();
-        } else if (currentUserRole === "admin") {
+        } else {
             injectAdminHeaderButton();
         }
     }

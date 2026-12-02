@@ -29,6 +29,7 @@ def main() -> None:
     parser.add_argument("--username", "-u", type=str, help="Ten dang nhap cua Admin")
     parser.add_argument("--email", "-e", type=str, help="Email cua Admin (dung de nhan email khoi phuc)")
     parser.add_argument("--password", "-p", type=str, help="Mat khau khoi tao cho Admin")
+    parser.add_argument("--super-admin", action="store_true", help="Cap vai tro Super Admin tu may chu")
     parser.add_argument("--db-path", type=str, default=None, help="Duong dan tuy chon toi file CSDL SQLite (mac dinh: data/chat_history.db)")
 
     args = parser.parse_args()
@@ -75,6 +76,7 @@ def main() -> None:
             email=email,
             password=password,
             db_path=args.db_path,
+            super_admin=args.super_admin,
         )
         print("--------------------------------------------------")
         print("Tao / Nang quyen Admin thanh cong!")

@@ -114,15 +114,14 @@ flowchart TD
   - **Bảo vệ mật khẩu cũ**: Khi người dùng yêu cầu reset hoặc gửi token sai/hết hạn, mật khẩu cũ trong CSDL **không bao giờ bị thay đổi hay bị hỏng**.
 
 ### 3. Bảng điều khiển Quản trị viên (Dedicated Admin Dashboard)
-- **Nút "Quản trị" trên Header**: Nằm ở góc trên bên phải thanh điều hướng Chainlit, **chỉ hiển thị** khi tài khoản có vai trò `role == "admin"`.
-- Nhấn nút sẽ kích hoạt cầu nối bảo mật `/admin/bridge-token` và mở trang Quản trị riêng tại `/public/admin.html#token=<token>`.
+- **Nút Quản trị** trên Chainlit hiển thị cho Admin và Super Admin. Trang `/public/admin.html` lấy phiên quản trị qua `/admin/bridge-token`.
 - Khi gõ lệnh `/admin` trong chat: Chatbot chỉ đưa ra chỉ dẫn ngắn gọn hướng dẫn dùng nút trên Header, không in bảng dữ liệu rườm rà làm rác cuộc trò chuyện.
 - **Tính năng quản trị đầy đủ**:
   - Xem thống kê: Tổng số người dùng, số tài khoản hoạt động, số tài khoản bị khóa.
   - Tìm kiếm và phân trang danh sách tài khoản theo username / email.
-  - Khóa hoặc mở khóa đăng nhập. Khóa tài khoản thu hồi phiên hiện tại và giữ lịch sử chat. Hệ thống bảo vệ quản trị viên cuối cùng đang hoạt động.
-  - Xóa vĩnh viễn tài khoản và lịch sử chat qua nút ở cột riêng. Khi xóa một quản trị viên khác, cần xác nhận bằng mật khẩu của người đang thao tác.
-  - Phân quyền tài khoản (Nâng lên Admin / Hạ xuống User).
+  - Khóa hoặc mở khóa đăng nhập. Khi khóa, người thao tác phải nhập lý do và hệ thống thu hồi các phiên của tài khoản đó.
+  - Xóa mềm. Tài khoản mất quyền đăng nhập và được ẩn khỏi danh sách mặc định. Hội thoại và nhật ký được giữ trong SQLite.
+  - Super Admin có thể nâng User lên Admin hoặc hạ Admin xuống User. Đổi vai trò và xóa yêu cầu mật khẩu hiện tại của người đang thao tác. Cả hai đều thu hồi phiên của tài khoản đích.
   - Kích hoạt gửi email đặt lại mật khẩu cho người dùng.
   - Tra cứu nhật ký kiểm toán quản trị (Admin Audit Logs).
   - Nút **Đăng xuất an toàn**: Thu hồi phiên backend FastAPI, xóa `sessionStorage` và xóa session cookie Chainlit.
@@ -199,14 +198,14 @@ File database nằm tại đường dẫn: `data/chat_history.db`.
 1. Tải và cài đặt phần mềm miễn phí [DB Browser for SQLite](https://sqlitebrowser.org/) (hoặc extension **SQLite Viewer** trên VS Code).
 2. Mở file `data/chat_history.db`.
 3. Nhấp vào tab **Browse Data** (Duyệt dữ liệu) để xem nội dung các bảng:
-   - `users`: Toàn bộ tài khoản, email, mật khẩu đã băm (`password_hash`), vai trò (`role = 'admin'` hoặc `'user'`), trạng thái (`active` hoặc `locked`).
+   - `users`: Tài khoản, email, mật khẩu đã băm, vai trò (`super_admin`, `admin`, `user`) và trạng thái đăng nhập (`active`, `locked`). `deleted_at` ghi thời điểm xóa mềm, `auth_version` dùng để thu hồi phiên Chainlit.
    - `conversations`: Danh sách các cuộc trò chuyện đã tạo trên Chainlit kèm tiêu đề.
    - `messages`: Toàn bộ các tin nhắn trao đổi giữa người dùng (`role = 'user'`) và trợ lý (`role = 'assistant'`).
    - `message_feedback`: Đánh giá hữu ích hoặc chưa hữu ích gắn với tin nhắn của trợ lý. Xóa tin nhắn sẽ xóa đánh giá tương ứng.
    - `sessions`: Danh sách các phiên đăng nhập đang hoạt động.
    - `password_reset_tokens`: Lịch sử các mã token đặt lại mật khẩu đã cấp.
    - `password_reset_rate_limits`: Lịch sử thời gian gửi yêu cầu để kiểm soát giới hạn tần suất gửi email.
-   - `admin_audit_logs`: Nhật ký kiểm toán mọi hành động quản trị (khóa tài khoản, nâng quyền, đổi mật khẩu).
+   - `admin_audit_logs`: Nhật ký có người thao tác, tài khoản đích, hành động, lý do nếu có, IP và thời gian UTC. API trả ID dưới tên `actor_id` và `target_id`.
    - `system_settings`: Cấu hình hệ thống được mã hóa. Cột `value` của khóa `smtp_config` chứa ciphertext đã mã hóa bằng AES Fernet, cần khóa mã hóa tương thích để giải mã.
 
 #### Phương pháp 2: Xem nhanh bằng Python CLI
@@ -401,11 +400,13 @@ Trình khởi động dừng với thông báo nếu cổng đang được dùng
 
 ## Tài khoản Quản trị viên (Admin)
 
-Để tạo tài khoản Quản trị viên có toàn quyền truy cập hệ thống, chạy lệnh tiện ích:
+Khi cập nhật dự án, ứng dụng tự bổ sung các cột mới trong SQLite và giữ vai trò hiện có. Người vận hành chọn tài khoản Super Admin từ terminal trên máy chủ. Lệnh hỏi mật khẩu trong terminal. Điền tên đăng nhập và email của chính tài khoản muốn nâng cấp để giữ ID và hội thoại của tài khoản đó.
 
 ```powershell
-uv run python scripts/create_admin.py --username admin --email admin@example.com
+uv run python scripts/create_admin.py --super-admin --username "admin" --email "admin@example.com"
 ```
+
+Để tạo Admin thường bằng CLI, dùng cùng lệnh và bỏ `--super-admin`.
 
 Sau khi tạo:
 1. Đăng nhập vào Chainlit tại [http://localhost:8001](http://localhost:8001) bằng tài khoản vừa tạo.
@@ -414,7 +415,7 @@ Sau khi tạo:
 
 ---
 
-Khóa tài khoản và đổi mật khẩu thu hồi phiên API và làm hết hiệu lực phiên Chainlit. Khi xóa một tài khoản quản trị khác, giao diện yêu cầu mật khẩu hiện tại của quản trị viên đang thực hiện.
+Admin thường chỉ quản lý User. Super Admin quản lý được Admin và User. Dashboard và API bảo vệ tất cả tài khoản Super Admin, kể cả khi chính chủ thao tác. Liên kết khôi phục dùng một lần và hết hạn sau 15–30 phút theo cấu hình. Người dùng tự đặt mật khẩu mới qua liên kết. Tên đăng nhập và email của tài khoản đã xóa mềm vẫn được giữ trong SQLite.
 
 Khi Ollama không sẵn sàng hoặc nội dung không vượt qua kiểm định, giao diện báo trạng thái hoặc từ chối an toàn. Phần nguồn tham khảo chỉ hiển thị đường dẫn phù hợp khi câu trả lời đã vượt qua kiểm định.
 

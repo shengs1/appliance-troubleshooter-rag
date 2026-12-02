@@ -32,7 +32,7 @@ def test_chainlit_session_requires_current_account():
     session = create_jwt(auth_callback(name, password))
     assert decode_active_chainlit_jwt(session).identifier == name
 
-    update_user_status(user["id"], "locked", admin["id"])
+    update_user_status(user["id"], "locked", admin["id"], reason="Kiểm thử thu hồi phiên")
     assert auth_callback(name, password) is None
     with pytest.raises(InvalidTokenError):
         decode_active_chainlit_jwt(session)

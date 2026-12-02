@@ -8,6 +8,7 @@ Su dung pydantic-settings de:
 
 from functools import lru_cache
 from fastapi import Response
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -64,6 +65,11 @@ class Settings(BaseSettings):
     password_reset_rate_limit_count: int = 3
     password_reset_rate_limit_minutes: int = 15
     password_reset_cooldown_seconds: int = 15
+
+    @field_validator("password_reset_expire_minutes")
+    @classmethod
+    def limit_reset_expiry(cls, minutes: int) -> int:
+        return min(30, max(15, minutes))
 
     # Cau hinh Chainlit UI
     chainlit_auth_secret: str = ""

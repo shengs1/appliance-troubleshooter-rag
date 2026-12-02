@@ -5,6 +5,8 @@ Cac test case:
 2. Kiem tra kha nang ghi de cau hinh khi truyen bien moi truong.
 """
 
+import pytest
+
 from rag_chatbot.config import Settings, get_settings
 
 
@@ -47,3 +49,8 @@ def test_get_settings_function():
     """Kiem tra ham helper get_settings hoat dong dung."""
     settings = get_settings()
     assert isinstance(settings, Settings)
+
+
+@pytest.mark.parametrize("configured, effective", [(5, 15), (20, 20), (60, 30)])
+def test_reset_token_expiry_stays_in_the_supported_range(configured, effective):
+    assert Settings(password_reset_expire_minutes=configured).password_reset_expire_minutes == effective

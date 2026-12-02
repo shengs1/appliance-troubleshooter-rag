@@ -25,9 +25,10 @@ import logging
 import os
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from rag_chatbot.auth import (
     SESSION_COOKIE_NAME,
@@ -40,21 +41,25 @@ from rag_chatbot.auth import (
     request_password_reset,
     reset_password_with_token,
     revoke_session,
+    verify_password,
 )
 from rag_chatbot.config import browser_service_urls, get_settings
 from rag_chatbot.database import (
-    delete_user_permanently,
     get_admin_audit_logs,
     get_admin_stats,
     get_admin_users,
     get_conversation_by_id,
     get_conversation_messages,
+    get_db_connection,
+    get_managed_user,
     update_user_password,
     get_user_by_id,
+    get_user_by_username,
     get_user_conversations,
     init_db,
     record_admin_audit_log,
     save_chat_turn,
+    soft_delete_user,
     update_user_role,
     update_user_status,
 )
@@ -71,6 +76,13 @@ app = FastAPI(
     description="API tra cuu huong dan xu ly su co thiet bi dien tu gia dung su dung RAG",
     version="0.2.0",
 )
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    details = [
+        {key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": details})
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +119,8 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["X-XSS-Protection"] = "1; mode=block"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.url.path.startswith(("/admin/", "/auth/")):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 # Phuc vu cac file giao dien tinh trong thu muc public/ (dam bao ca port 8000 va port 8001 deu mo duoc HTML)
@@ -170,9 +184,14 @@ class AdminUserListResponse(BaseModel):
 class UpdateStatusRequest(BaseModel):
     """Yeu cau cap nhat trang thai tai khoan."""
     status: str = Field(..., description="Trạng thái mới: 'active' hoặc 'locked'")
+    reason: str | None = Field(default=None, max_length=500)
 
 
-class UpdateRoleRequest(BaseModel):
+class PasswordConfirmation(BaseModel):
+    current_password: SecretStr = Field(min_length=1, max_length=1024)
+
+
+class UpdateRoleRequest(PasswordConfirmation):
     """Yeu cau cap nhat vai tro tai khoan."""
     role: str = Field(..., description="Vai trò mới: 'user' hoặc 'admin'")
 
@@ -188,15 +207,9 @@ class ResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=6, description="Mat khau moi (toi thieu 6 ky tu)")
 
 
-class AdminDeleteRequest(BaseModel):
-    """Mat khau cua admin dang thao tac, neu xoa mot admin khac."""
-
-    current_password: str
-
-
-class AdminChangePasswordRequest(BaseModel):
+class AdminChangePasswordRequest(PasswordConfirmation):
     """Du lieu dau vao cho endpoint POST /admin/change-password."""
-    new_password: str = Field(..., min_length=6, description="Mat khau moi cho Admin (toi thieu 6 ky tu)")
+    new_password: SecretStr = Field(min_length=6, max_length=1024)
 
 
 class GenericMessageResponse(BaseModel):
@@ -347,7 +360,7 @@ def login(request: LoginRequest, req: Request, response: Response) -> LoginRespo
             detail="Tên đăng nhập hoặc mật khẩu không chính xác.",
         )
 
-    raw_token, _ = create_user_session(user["id"])
+    raw_token, _ = create_user_session(user["id"], expected_version=user["auth_version"])
 
     # Thiet lap cookie HttpOnly an toan (tu dong Secure khi ket noi HTTPS)
     is_secure = req.url.scheme == "https"
@@ -575,8 +588,13 @@ def admin_get_bridge_token(
     current_admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, str]:
     """Sinh session token an toan cho Admin Dashboard."""
-    raw_token, _ = create_user_session(user_id=current_admin["id"])
+    raw_token, _ = create_user_session(user_id=current_admin["id"], expected_version=current_admin["auth_version"])
     return {"token": raw_token}
+
+
+@app.get("/admin/me", response_model=UserResponse)
+def admin_me(current_admin: dict[str, Any] = Depends(require_admin)) -> UserResponse:
+    return UserResponse(**current_admin)
 
 
 @app.get(
@@ -632,158 +650,122 @@ def admin_get_user(
     return AdminUserResponse(**user)
 
 
-@app.patch(
-    "/admin/users/{user_id}/status",
-    response_model=AdminUserResponse,
-    summary="Khóa hoặc mở khóa tài khoản người dùng",
-)
+def admin_action_error(error: PermissionError | ValueError) -> HTTPException:
+    return HTTPException(status_code=403 if isinstance(error, PermissionError) else 400, detail=str(error))
+
+
+def request_ip(request: Request) -> str | None:
+    return request.client.host if request.client else None
+
+
+@app.patch("/admin/users/{user_id}/status", response_model=AdminUserResponse)
 def admin_update_user_status(
     user_id: str,
     payload: UpdateStatusRequest,
+    request: Request,
     current_admin: dict[str, Any] = Depends(require_admin),
 ) -> AdminUserResponse:
-    """Cap nhat trang thai tai khoan: 'active' hoac 'locked'.
-    Tu dong kiem tra chong tu khoa va chong khoa Admin cuoi cung."""
     try:
         updated = update_user_status(
-            target_user_id=user_id,
-            new_status=payload.status,
-            admin_id=current_admin["id"],
+            user_id, payload.status, current_admin["id"], reason=payload.reason,
+            ip_address=request_ip(request), actor_version=current_admin["auth_version"],
         )
-        return AdminUserResponse(**updated)
-    except ValueError as err:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(err),
-        )
+    except (PermissionError, ValueError) as error:
+        raise admin_action_error(error) from None
+    return AdminUserResponse(**updated)
 
 
-@app.patch(
-    "/admin/users/{user_id}/role",
-    response_model=AdminUserResponse,
-    summary="Thay đổi vai trò người dùng (user <-> admin)",
-)
+@app.patch("/admin/users/{user_id}/role", response_model=AdminUserResponse)
 def admin_update_user_role(
     user_id: str,
     payload: UpdateRoleRequest,
+    request: Request,
     current_admin: dict[str, Any] = Depends(require_admin),
 ) -> AdminUserResponse:
-    """Thay doi vai tro cua tai khoan giua 'user' va 'admin'.
-    Tu dong kiem tra chong tu ha quyen va chong ha quyen Admin cuoi cung."""
     try:
         updated = update_user_role(
-            target_user_id=user_id,
-            new_role=payload.role,
-            admin_id=current_admin["id"],
+            user_id, payload.role, current_admin["id"],
+            current_password=payload.current_password.get_secret_value(),
+            ip_address=request_ip(request), actor_version=current_admin["auth_version"],
         )
-        return AdminUserResponse(**updated)
-    except ValueError as err:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(err),
-        )
+    except (PermissionError, ValueError) as error:
+        raise admin_action_error(error) from None
+    return AdminUserResponse(**updated)
 
 
-@app.post(
-    "/admin/users/{user_id}/password-reset",
-    response_model=GenericMessageResponse,
-    summary="Admin kích hoạt gửi email đặt lại mật khẩu cho người dùng",
-)
+@app.post("/admin/users/{user_id}/password-reset", response_model=GenericMessageResponse)
 def admin_trigger_password_reset(
     user_id: str,
+    request: Request,
     current_admin: dict[str, Any] = Depends(require_admin),
 ) -> GenericMessageResponse:
-    """Admin gui huong dan dat lai mat khau toi email cua tai khoan qua luong quen mat khau an toan."""
-    target_user = get_user_by_id(user_id)
-    if not target_user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Người dùng không tồn tại.",
+    admin_id = current_admin["id"]
+    version = current_admin["auth_version"]
+    ip_address = request_ip(request)
+    try:
+        with get_db_connection() as conn:
+            _, target = get_managed_user(conn, admin_id, user_id, version)
+        if target["status"] != "active" or not target["email"]:
+            raise ValueError("Tài khoản chưa sẵn sàng để nhận email khôi phục.")
+        sent, message = request_password_reset(
+            email=target["email"], client_ip=ip_address, report_delivery=True,
+            admin_id=admin_id, actor_version=version, target_user_id=user_id,
         )
-    if not target_user.get("email"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Tài khoản này chưa có email để gửi liên kết đặt lại mật khẩu.",
-        )
+        if not sent:
+            raise ValueError(message)
+    except (PermissionError, ValueError) as error:
+        raise admin_action_error(error) from None
 
-    # Goi quy trinh quen mat khau an toan
-    sent, message = request_password_reset(email=target_user["email"], report_delivery=True)
-    if not sent:
-        raise HTTPException(status_code=400, detail=message)
-
-    # Ghi nhat ky kiem toan thao tac quan tri
-    record_admin_audit_log(
-        admin_id=current_admin["id"],
-        action="password_reset_trigger",
-        target_user_id=user_id,
-        details=f"Admin kích hoạt gửi email đặt lại mật khẩu tới {target_user['email']}",
-    )
-    return GenericMessageResponse(
-        message=f"Đã gửi hướng dẫn đặt lại mật khẩu đến email {target_user['email']} thành công."
-    )
+    record_admin_audit_log(admin_id, "SEND_RESET_PASS", user_id, ip_address=ip_address)
+    return GenericMessageResponse(message="Đã gửi email hướng dẫn đặt lại mật khẩu.")
 
 
-@app.delete(
-    "/admin/users/{user_id}",
-    response_model=GenericMessageResponse,
-    summary="Xóa vĩnh viễn tài khoản người dùng và toàn bộ dữ liệu liên quan",
-)
+@app.delete("/admin/users/{user_id}", response_model=GenericMessageResponse)
 def admin_delete_user(
     user_id: str,
-    payload: AdminDeleteRequest | None = None,
+    payload: PasswordConfirmation,
+    request: Request,
     current_admin: dict[str, Any] = Depends(require_admin),
 ) -> GenericMessageResponse:
-    """Xóa tài khoản người dùng, toàn bộ phiên đăng nhập và lịch sử trò chuyện.
-    
-    Bảo vệ an toàn:
-    - Admin không thể tự xóa chính mình.
-    - Không thể xóa Quản trị viên cuối cùng còn hoạt động trong hệ thống.
-    - Khi xóa một quản trị viên, xác thực lại mật khẩu của người thực hiện.
-    """
     try:
-        result = delete_user_permanently(
-            target_user_id=user_id,
-            admin_id=current_admin["id"],
-            admin_password=payload.current_password if payload else None,
+        soft_delete_user(
+            user_id, current_admin["id"], payload.current_password.get_secret_value(),
+            ip_address=request_ip(request), actor_version=current_admin["auth_version"],
         )
-        return GenericMessageResponse(message=result["message"])
-    except ValueError as err:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(err),
-        )
+    except (PermissionError, ValueError) as error:
+        raise admin_action_error(error) from None
+    return GenericMessageResponse(message="Đã xóa tài khoản khỏi danh sách. Lịch sử hội thoại được lưu giữ.")
 
 
-@app.post(
-    "/admin/change-password",
-    response_model=GenericMessageResponse,
-    summary="Admin truc tiep doi mat khau cho chinh minh",
-)
+@app.post("/admin/change-password", response_model=GenericMessageResponse)
 def admin_change_password(
     payload: AdminChangePasswordRequest,
+    request: Request,
     current_admin: dict[str, Any] = Depends(require_admin),
 ) -> GenericMessageResponse:
-    """Admin truc tiep doi mat khau cho tai khoan Admin ma khong can qua luong email."""
-    new_hash = hash_password(payload.new_password)
-    if not update_user_password(current_admin["id"], new_hash):
-        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản.")
+    """Doi mat khau cua chinh minh sau khi xac minh mat khau hien tai."""
+    account = get_user_by_username(current_admin["username"])
+    if (
+        not account or account["id"] != current_admin["id"]
+        or not verify_password(payload.current_password.get_secret_value(), account["password_hash"])
+    ):
+        raise HTTPException(403, detail="Mật khẩu hiện tại của bạn không đúng.")
+    new_hash = hash_password(payload.new_password.get_secret_value())
+    if not update_user_password(current_admin["id"], new_hash, expected_version=current_admin["auth_version"]):
+        raise HTTPException(401, detail="Phiên đăng nhập không còn hiệu lực.")
 
     record_admin_audit_log(
-        admin_id=current_admin["id"],
-        action="admin_change_own_password",
-        target_user_id=current_admin["id"],
-        details="Admin đổi mật khẩu qua endpoint /admin/change-password",
+        current_admin["id"], "admin_change_own_password", current_admin["id"], ip_address=request_ip(request),
     )
-    return GenericMessageResponse(
-        message="Đổi mật khẩu Admin thành công! Mật khẩu mới có hiệu lực ngay lập tức."
-    )
+    return GenericMessageResponse(message="Đã đổi mật khẩu. Vui lòng đăng nhập lại.")
+
 
 @app.get(
     "/admin/audit-logs",
     summary="Lấy danh sách nhật ký kiểm toán các thao tác quản trị",
 )
 def admin_get_audit_logs(
-    limit: int = 20,
+    limit: int = Query(20, ge=1, le=100),
     current_admin: dict = Depends(require_admin),
 ) -> list[dict]:
     """Trả về danh sách audit logs gần nhất cho Quản trị viên."""
