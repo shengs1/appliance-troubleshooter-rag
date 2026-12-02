@@ -326,17 +326,42 @@ uv run python scripts/setup_smtp.py
 ```
 Nhập thông tin Brevo SMTP (Host: `smtp-relay.brevo.com`, Port: `587`, Username và SMTP Key). Chế độ ghi email giả lập phải bật rõ ràng với DEV_CAPTURE_RESET_EMAIL=true và chỉ chạy trong môi trường development hoặc test. Luồng SMTP thật không giữ token trong bộ nhớ thử.
 
-#### 4.1. Chia sẻ cấu hình SMTP cho đồng đội an toàn (Không làm mất tài khoản cũ)
-- **Người xuất cấu hình**: Chạy lệnh để xuất CSDL mẫu sạch chỉ chứa khóa SMTP mã hóa (0 user, không lộ lịch sử chat riêng tư):
-  ```powershell
-  uv run python scripts/export_clean_smtp_db.py
-  ```
-  Chọn tệp đích mới. Script từ chối ghi đè và từ chối đường dẫn trùng nguồn. Chỉ chuyển tệp cấu hình cho người được ủy quyền.
-- **Người nhận cấu hình**: Khi clone code về hoặc đã có tài khoản cũ trên máy, **tuyệt đối không ghi đè file database**. Hãy chạy lệnh import:
-  ```powershell
-  uv run python scripts/import_smtp_config.py
-  ```
-  Script kiểm tra khả năng giải mã bằng khóa của máy nhận trước khi cập nhật các mục SMTP. Các bảng tài khoản và hội thoại không tham gia thao tác nhập.
+#### 4.1. Chia sẻ cấu hình SMTP cho đồng đội
+
+Chỉ cần làm phần này khi máy nhận muốn dùng chung SMTP với máy gửi. Nếu SMTP của máy nhận đang hoạt động và họ muốn tiếp tục dùng cấu hình đó, bỏ qua mục này.
+
+**Trên máy gửi**
+
+Chạy lệnh sau trong thư mục gốc của dự án để tạo file mẫu. Mặc định, script đọc cấu hình từ `data/chat_history.db` và xuất ra `data/chat_history_smtp_template.db`. Nếu file mẫu đã tồn tại, thêm `--output data/smtp.db` hoặc chọn một tên mới chưa được dùng.
+
+```powershell
+uv run python scripts/export_clean_smtp_db.py
+```
+
+Gửi đúng hai thứ cho người được phép dùng SMTP của bạn.
+
+1. **File mẫu** `chat_history_smtp_template.db` hoặc file có tên bạn đã chọn khi xuất. File chứa các mục cấu hình SMTP, còn dữ liệu tài khoản và hội thoại nằm trong cơ sở dữ liệu gốc.
+2. **Giá trị `DB_ENCRYPTION_KEY`** đã dùng để mã hóa cấu hình. Chuyển riêng giá trị này qua kênh bảo mật. Giữ file `.env` của máy gửi, file mẫu và khóa mã hóa ngoài GitHub.
+
+**Trên máy nhận**
+
+1. Nếu đã chạy dự án trước đây, tắt ứng dụng rồi sao lưu `.env` và file SQLite hiện có. Xem `SQLITE_DB_PATH` trong `.env` để biết file đang dùng. Nếu mới clone, hoàn tất bước cài thư viện và tạo `.env` theo phần trên.
+2. Trong `.env` của máy nhận, điền `DB_ENCRYPTION_KEY` bằng giá trị nhận được. Giữ cấu hình Neo4j, Ollama và cổng theo máy nhận. `FRONTEND_BASE_URL` phải trỏ tới Chainlit của máy nhận, mặc định là `http://localhost:8001`.
+3. Chép file mẫu vào `data/chat_history_smtp_template.db` và chạy lệnh nhập trong thư mục gốc của dự án. Giữ file SQLite hiện có tại chỗ.
+
+   ```powershell
+   uv run python scripts/import_smtp_config.py
+   ```
+
+   Nếu file mẫu tên `smtp.db`, dùng `--source` để chỉ đường dẫn. Nếu `SQLITE_DB_PATH` trỏ sang file khác, dùng `--target` để chỉ đúng cơ sở dữ liệu của máy nhận. Lệnh sau minh họa trường hợp đổi cả hai đường dẫn.
+
+   ```powershell
+   uv run python scripts/import_smtp_config.py --source "data/smtp.db" --target "D:\duong-dan\chat_history.db"
+   ```
+
+4. Khởi động lại ứng dụng và thử **Quên mật khẩu** bằng tài khoản có email nhận thư. PIN quản trị SMTP chỉ dùng khi mở công cụ `scripts/setup_smtp.py` để kiểm tra hoặc sửa cấu hình.
+
+Script kiểm tra khóa giải mã trước khi ghi. Khi nhập thành công, script cập nhật các mục SMTP có trong file mẫu và giữ tài khoản, mật khẩu đăng nhập, lịch sử hội thoại của máy nhận. Nếu máy nhận muốn giữ khóa mã hóa riêng, họ có thể cấu hình SMTP trực tiếp bằng `uv run python scripts/setup_smtp.py`.
 
 ### 5. Nạp dữ liệu vào cơ sở dữ liệu (chỉ chạy lần đầu)
 ```powershell
